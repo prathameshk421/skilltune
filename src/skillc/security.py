@@ -245,29 +245,55 @@ def _scan_python_fallback(rel_label: str, source: str) -> list[Finding]:
     return findings
 
 
+def _iter_other_python3_bins() -> list[str]:
+    """Discover alternate python3 executables beyond the current interpreter."""
+    candidates: list[str] = []
+    seen_resolved: set[Path] = set()
+    try:
+        current_resolved = Path(sys.executable).resolve()
+        seen_resolved.add(current_resolved)
+    except OSError:
+        pass
+
+    raw_paths: list[Path] = []
+    for dir_str in os.environ.get("PATH", "").split(os.pathsep):
+        if dir_str:
+            raw_paths.append(Path(dir_str) / "python3")
+            raw_paths.append(Path(dir_str) / "python3.exe")
+    raw_paths.extend(
+        [
+            Path("/usr/bin/python3"),
+            Path("/usr/local/bin/python3"),
+            Path("/opt/homebrew/bin/python3"),
+        ]
+    )
+    for name in ("python3.14", "python3.13", "python3.12", "python"):
+        resolved_str = shutil.which(name)
+        if resolved_str:
+            raw_paths.append(Path(resolved_str))
+
+    for p in raw_paths:
+        if not p.is_file():
+            continue
+        try:
+            rp = p.resolve()
+        except OSError:
+            continue
+        if rp in seen_resolved:
+            continue
+        seen_resolved.add(rp)
+        candidates.append(str(p))
+    return candidates
+
+
 def _check_newer_python_syntax(source: str) -> tuple[bool, str | None]:
     """Check if syntax parses cleanly on a newer system ``python3`` binary (e.g. PEP 701)."""
-    py3 = shutil.which("python3")
-    if not py3:
-        return False, None
-    try:
-        if Path(py3).resolve() == Path(sys.executable).resolve():
-            return False, None
-        utf8_env = {**os.environ, "PYTHONUTF8": "1"}
-        proc = subprocess.run(
-            [py3, "-I", "-c", "import ast, sys; ast.parse(sys.stdin.read())"],
-            input=source,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=utf8_env,
-            shell=False,
-            timeout=5,
-        )
-        if proc.returncode == 0:
-            ver = subprocess.run(
-                [py3, "-I", "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
+    utf8_env = {**os.environ, "PYTHONUTF8": "1"}
+    for py3 in _iter_other_python3_bins()[:5]:
+        try:
+            proc = subprocess.run(
+                [py3, "-I", "-c", "import ast, sys; ast.parse(sys.stdin.read())"],
+                input=source,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -275,10 +301,21 @@ def _check_newer_python_syntax(source: str) -> tuple[bool, str | None]:
                 env=utf8_env,
                 shell=False,
                 timeout=5,
-            ).stdout.strip()
-            return True, ver or "3.12+"
-    except Exception:
-        return False, None
+            )
+            if proc.returncode == 0:
+                ver = subprocess.run(
+                    [py3, "-I", "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=utf8_env,
+                    shell=False,
+                    timeout=5,
+                ).stdout.strip()
+                return True, ver or "3.12+"
+        except Exception:
+            continue
     return False, None
 
 
@@ -315,6 +352,7 @@ def _scan_python_ast(script_path: Path, rel_label: str, source: str) -> list[Fin
                 remediation="Fix Python syntax error before shipping script.",
             )
         )
+        findings.extend(_scan_python_fallback(rel_label, source))
         return findings
 
     module_aliases: dict[str, str] = {}
