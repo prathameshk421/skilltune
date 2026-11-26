@@ -290,9 +290,13 @@ def compress_description(desc: str, max_tokens: int = 80) -> str:
         if not words:
             return ""
         out = " ".join(words).rstrip(",;:-/")
-        # Prefer ending at a clean comma/clause boundary if very close to tail
         if "," in out and out.count("(") != out.count(")"):
             out = out.rsplit("(", 1)[0].rstrip(",;:-/ ")
+        # Drop dangling incomplete trailing clause like ", or asks whether a company"
+        if "," in out and len(out.rsplit(",", 1)[-1].split()) <= 5 and re.search(
+            r",\s*(?:or\s+)?(?:asks|whether|wants|if)\b", out, re.IGNORECASE
+        ):
+            out = out.rsplit(",", 1)[0].strip()
         if not out.endswith((".", "!", "?")):
             out += "."
         return out

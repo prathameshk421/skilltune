@@ -46,20 +46,26 @@ def _has_large_table(sec: Section) -> bool:
     return any(_has_large_table(ch) for ch in sec.children)
 
 
-def _tighten_bullet(text: str, max_chars: int = 240) -> str:
+def _tighten_bullet(text: str, max_chars: int = 230) -> str:
     """Compress verbose prose bullets while preserving code, thresholds, and URLs."""
     cleaned = re.sub(r"\s+", " ", text).strip()
     if cleaned.endswith(":"):
         cleaned = cleaned[:-1].strip()
-    limit = 340 if ("`" in cleaned or "http" in cleaned or "scripts/" in cleaned) else max_chars
+    limit = 300 if ("`" in cleaned or "http" in cleaned or "scripts/" in cleaned) else max_chars
     if len(cleaned) <= limit:
         return cleaned
-    # Avoid splitting on numbered prefixes like "4." or "**4."
-    sentences = [
-        s.strip()
-        for s in re.split(r"(?<!\*\*\d)(?<!\*\*\d\d)(?<!\b\d)(?<=[.!?])\s+", cleaned)
-        if s.strip()
-    ]
+    raw_parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    # Merge numbered section/list prefixes like "**1." or "4." with the following clause
+    sentences: list[str] = []
+    idx = 0
+    while idx < len(raw_parts):
+        part = raw_parts[idx]
+        if re.search(r"(?:^|\*\*|\s)\d+\.$", part) and idx + 1 < len(raw_parts):
+            sentences.append(f"{part} {raw_parts[idx + 1]}")
+            idx += 2
+        else:
+            sentences.append(part)
+            idx += 1
     acc: list[str] = []
     for sent in sentences:
         candidate = " ".join([*acc, sent])

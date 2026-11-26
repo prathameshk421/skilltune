@@ -68,6 +68,8 @@ python3 .claude/skills/tex-craft/scripts/check_tex.py <path/to/resume.tex> --ren
 
     # Core rules & existing references/style-guide.md must be preserved and linked
     assert "tiny-aya-global" in compiled_md
+    assert "ATS Keywords" in compiled_md
+    assert "- **1.\n" not in compiled_md
     assert "references/style-guide.md" in compiled_md
     # Full command with --render-png and verification bullet must survive
     assert "scripts/check_tex.py <path/to/resume.tex> --render-png" in compiled_md
