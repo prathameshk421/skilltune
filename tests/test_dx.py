@@ -9,10 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from skillc.cli import main as cli_main
-from skillc.linter import lint_skill
-from skillc.security import audit_skill
-from skillc.wizard import run_wizard
+from skilltune.cli import main as cli_main
+from skilltune.linter import lint_skill
+from skilltune.security import audit_skill
+from skilltune.wizard import run_wizard
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -20,7 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def _cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "skillc", *args],
+        [sys.executable, "-m", "skilltune", *args],
         cwd=str(cwd) if cwd else None,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -35,10 +35,10 @@ def _cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str
 def test_bare_cli_non_tty_prints_quickstart_and_exits_zero() -> None:
     proc = _cli()
     assert proc.returncode == 0
-    assert "skillc ./my-skill" in proc.stdout
-    assert "skillc check" in proc.stdout
-    assert "skillc init" in proc.stdout
-    assert "skillc install-skill" in proc.stdout
+    assert "skilltune ./my-skill" in proc.stdout
+    assert "skilltune check" in proc.stdout
+    assert "skilltune init" in proc.stdout
+    assert "skilltune install-skill" in proc.stdout
     assert "\033[" not in proc.stdout
 
 
@@ -56,7 +56,7 @@ def test_zero_flag_shorthand_single_file_dir_auto_refresh_and_protection(tmp_pat
     assert (expected_out / "SKILL.md").is_file()
     assert (expected_out / "scripts" / "validate.py").is_file()
 
-    # Re-compiling without -f auto-refreshes prior skillc output
+    # Re-compiling without -f auto-refreshes prior skilltune output
     r2 = _cli(str(src_file), "-p", "fsm")
     assert r2.returncode == 0, r2.stdout + r2.stderr
     assert "profile=hybrid-fsm" in r2.stdout
@@ -70,7 +70,7 @@ def test_zero_flag_shorthand_single_file_dir_auto_refresh_and_protection(tmp_pat
     assert Path(d3["dest"]).resolve() == (tmp_path / "mode_skill.compiled").resolve()
     assert d3["profile"] == "compact"
 
-    # Never overwrite an arbitrary non-skillc non-empty .compiled directory without -f
+    # Never overwrite an arbitrary non-skilltune non-empty .compiled directory without -f
     guarded_src = tmp_path / "custom_skill"
     shutil.copytree(FIXTURES / "multi_mode_skill", guarded_src)
     guarded_dest = tmp_path / "custom_skill.compiled"
@@ -135,7 +135,7 @@ def test_check_auto_discovery_and_malicious_failure(tmp_path: Path) -> None:
 
 
 def test_init_and_install_skill_pass_zero_errors_warnings_and_security(tmp_path: Path) -> None:
-    # skillc init
+    # skilltune init
     pkg_dir = tmp_path / "starter-skill"
     r_init = _cli("init", str(pkg_dir), "--json")
     assert r_init.returncode == 0, r_init.stdout + r_init.stderr
@@ -166,11 +166,11 @@ def test_init_and_install_skill_pass_zero_errors_warnings_and_security(tmp_path:
     r_force = _cli("init", str(pkg_dir), "-f")
     assert r_force.returncode == 0
 
-    # skillc install-skill targets
+    # skilltune install-skill targets
     for flag, rel in (
-        ("--claude", ".claude/skills/skillc"),
-        ("--codex", ".codex/skills/skillc"),
-        ("--agents", ".agents/skills/skillc"),
+        ("--claude", ".claude/skills/skilltune"),
+        ("--codex", ".codex/skills/skilltune"),
+        ("--agents", ".agents/skills/skilltune"),
     ):
         r_inst = _cli("install-skill", flag, cwd=tmp_path)
         assert r_inst.returncode == 0, r_inst.stdout + r_inst.stderr
@@ -234,5 +234,5 @@ def test_readme_follows_ste_zero_hype_style() -> None:
     )
     for word in banned_hype:
         assert not re.search(rf"\b{re.escape(word)}\b", low), f"Banned hype word '{word}' found in README.md"
-    assert "Method A" in readme and "skillc install-skill" in readme
+    assert "Method A" in readme and "skilltune install-skill" in readme
     assert "WARNING" in readme and "CAUTION" in readme

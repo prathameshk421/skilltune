@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from skillc import __version__
+from skilltune import __version__
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def test_cli_version_flag_outputs_package_version() -> None:
     for flag in ("--version", "-V"):
         proc = subprocess.run(
-            [sys.executable, "-m", "skillc", flag],
+            [sys.executable, "-m", "skilltune", flag],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -23,19 +23,19 @@ def test_cli_version_flag_outputs_package_version() -> None:
             timeout=20,
         )
         assert proc.returncode == 0
-        assert f"skillc {__version__}" in proc.stdout
+        assert f"skilltune {__version__}" in proc.stdout
 
 
 def test_changelog_and_license_and_py_typed_exist() -> None:
     assert (REPO_ROOT / "LICENSE").is_file()
-    assert (REPO_ROOT / "src" / "skillc" / "py.typed").is_file()
+    assert (REPO_ROOT / "src" / "skilltune" / "py.typed").is_file()
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert f"## [{__version__}]" in changelog
 
 
 def test_zipapp_builder_produces_isolated_working_binary(tmp_path: Path) -> None:
     builder = REPO_ROOT / "scripts" / "build_zipapp.py"
-    zipapp_path = tmp_path / "skillc.pyz"
+    zipapp_path = tmp_path / "skilltune.pyz"
 
     build_proc = subprocess.run(
         [sys.executable, str(builder), "--output", str(zipapp_path)],

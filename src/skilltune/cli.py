@@ -1,4 +1,4 @@
-"""Command-line interface for skillc."""
+"""Command-line interface for skilltune."""
 
 from __future__ import annotations
 
@@ -9,22 +9,22 @@ import subprocess
 import sys
 from pathlib import Path
 
-from skillc import __version__
-from skillc.analyzer import analyze_skill
-from skillc.compiler import compile_skill, diff_skills, validate_output
-from skillc.discovery import (
+from skilltune import __version__
+from skilltune.analyzer import analyze_skill
+from skilltune.compiler import compile_skill, diff_skills, validate_output
+from skilltune.discovery import (
     auto_discover_workspace_skills,
     default_output_path,
     discover_skills,
     is_multi_skill_dir,
-    is_prior_skillc_output,
+    is_prior_skilltune_output,
 )
-from skillc.linter import lint_skill
-from skillc.models import CompileResult, Profile, Severity
-from skillc.optimizer import optimize_ir
-from skillc.scaffold import init_skill, install_agent_skill
-from skillc.security import audit_skill, run_validator_safely
-from skillc.wizard import run_wizard
+from skilltune.linter import lint_skill
+from skilltune.models import CompileResult, Profile, Severity
+from skilltune.optimizer import optimize_ir
+from skilltune.scaffold import init_skill, install_agent_skill
+from skilltune.security import audit_skill, run_validator_safely
+from skilltune.wizard import run_wizard
 
 _KNOWN_COMMANDS = frozenset(
     {
@@ -69,17 +69,17 @@ def _print_json(data: object) -> None:
 
 
 def _print_quickstart() -> None:
-    print("skillc - Compile and verify LLM skills")
+    print("SkillTune (skilltune) - Compile and verify LLM skills")
     print("")
     print("Common tasks:")
-    print("  skillc ./my-skill             Compile a skill into ./my-skill.compiled")
-    print("  skillc ./my-skill -p small    Compile with tables and schemas for small models")
-    print("  skillc .claude/skills/        Compile every skill in a folder")
-    print("  skillc check                  Run lint and security checks on workspace skills")
-    print("  skillc init ./new-skill       Create a starter skill package and validator")
-    print("  skillc install-skill          Install skillc instructions for your coding agent")
-    print("  skillc menu                   Open interactive menu")
-    print("  skillc --help                 Show all commands and flags")
+    print("  skilltune ./my-skill             Compile a skill into ./my-skill.compiled")
+    print("  skilltune ./my-skill -p small    Compile with tables and schemas for small models")
+    print("  skilltune .claude/skills/        Compile every skill in a folder")
+    print("  skilltune check                  Run lint and security checks on workspace skills")
+    print("  skilltune init ./new-skill       Create a starter skill package and validator")
+    print("  skilltune install-skill          Install skilltune instructions for your coding agent")
+    print("  skilltune menu                   Open interactive menu")
+    print("  skilltune --help                 Show all commands and flags")
 
 
 def _print_single_compile(res: CompileResult) -> None:
@@ -115,13 +115,13 @@ def _print_single_compile(res: CompileResult) -> None:
             f"{res.audit_report.high_count} high, {len(res.audit_report.findings)} total"
         )
     if not res.dry_run:
-        print(f"  Next:         skillc validate {res.dest} <output_file>")
+        print(f"  Next:         skilltune validate {res.dest} <output_file>")
 
 
 def _cmd_compile(args: argparse.Namespace) -> int:
     profile: Profile = args.profile
     out_root = args.output if args.output is not None else default_output_path(args.source)
-    auto_force = args.force or (args.output is None and is_prior_skillc_output(out_root))
+    auto_force = args.force or (args.output is None and is_prior_skilltune_output(out_root))
 
     if is_multi_skill_dir(args.source):
         if (
@@ -137,7 +137,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         results: list[CompileResult] = []
         for child in children:
             c_dest = out_root / child.name
-            c_force = args.force or auto_force or is_prior_skillc_output(c_dest)
+            c_force = args.force or auto_force or is_prior_skilltune_output(c_dest)
             res = compile_skill(
                 source=child,
                 dest=c_dest,
@@ -196,7 +196,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
                 name = Path(r.source).name
                 print(f"  - {name}: {tok_str} | lint {lint_str} | sec {sec_str} -> {r.dest}")
             if not args.dry_run:
-                print(f"  Next: skillc check {out_root}")
+                print(f"  Next: skilltune check {out_root}")
         return 0 if all_ok else 1
 
     res = compile_skill(
@@ -312,7 +312,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         targets = auto_discover_workspace_skills(Path.cwd())
         if not targets:
             raise FileNotFoundError(
-                "No SKILL.md found in workspace. Pass a path or run 'skillc init'."
+                "No SKILL.md found in workspace. Pass a path or run 'skilltune init'."
             )
     else:
         targets = discover_skills(args.path)
@@ -455,7 +455,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     else:
         print(f"{_style('[OK]', '32')} Created starter skill at {skill_md}")
         print(f"  Validator: {validator_py}")
-        print(f"  Next:      skillc check {args.path}")
+        print(f"  Next:      skilltune check {args.path}")
     return 0
 
 
@@ -464,11 +464,11 @@ def _cmd_install_skill(args: argparse.Namespace) -> int:
     if args.output is not None:
         target_dir = args.output
     elif args.codex:
-        target_dir = base / ".codex/skills/skillc"
+        target_dir = base / ".codex/skills/skilltune"
     elif args.agents:
-        target_dir = base / ".agents/skills/skillc"
+        target_dir = base / ".agents/skills/skilltune"
     else:
-        target_dir = base / ".claude/skills/skillc"
+        target_dir = base / ".claude/skills/skilltune"
 
     skill_md, validator_py = install_agent_skill(target_dir, force=args.force)
     payload = {
@@ -479,10 +479,10 @@ def _cmd_install_skill(args: argparse.Namespace) -> int:
     if args.as_json:
         _print_json(payload)
     else:
-        print(f"{_style('[OK]', '32')} Installed skillc agent skill at {skill_md}")
+        print(f"{_style('[OK]', '32')} Installed skilltune agent skill at {skill_md}")
         print(f"  Validator: {validator_py}")
         print(
-            '  Try:       Ask your agent "Compile my skills in .claude/skills/ with skillc using the small profile."'
+            '  Try:       Ask your agent "Compile my skills in .claude/skills/ with skilltune using the small profile."'
         )
     return 0
 
@@ -494,16 +494,16 @@ def _cmd_menu(_args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     epilog = (
         "Everyday workflows:\n"
-        "  skillc ./my-skill             Compile a skill into ./my-skill.compiled\n"
-        "  skillc ./my-skill -p small    Compile with small-model tables and JSON schema\n"
-        "  skillc .claude/skills/        Compile every skill in a folder\n"
-        "  skillc check                  Run lint and security checks across project skills\n"
-        "  skillc init ./new-skill       Create a new starter skill + validate.py\n"
-        "  skillc install-skill          Install skillc instructions for Claude, Codex, or Agents\n"
-        "  skillc menu                   Open interactive menu\n"
+        "  skilltune ./my-skill             Compile a skill into ./my-skill.compiled\n"
+        "  skilltune ./my-skill -p small    Compile with small-model tables and JSON schema\n"
+        "  skilltune .claude/skills/        Compile every skill in a folder\n"
+        "  skilltune check                  Run lint and security checks across project skills\n"
+        "  skilltune init ./new-skill       Create a new starter skill + validate.py\n"
+        "  skilltune install-skill          Install skilltune instructions for Claude, Codex, or Agents\n"
+        "  skilltune menu                   Open interactive menu\n"
     )
     parser = argparse.ArgumentParser(
-        prog="skillc",
+        prog="skilltune",
         description="Compile, check, and audit LLM skills into FSM-Verified Hybrid packages.",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -512,7 +512,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-V",
         "--version",
         action="version",
-        version=f"skillc {__version__}",
+        version=f"skilltune {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -600,7 +600,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_inst = sub.add_parser(
         "install-skill",
-        help="Install skillc instructions so your coding agent can run skillc for you.",
+        help="Install skilltune instructions so your coding agent can run skilltune for you.",
     )
     tgt_grp = p_inst.add_mutually_exclusive_group()
     tgt_grp.add_argument("--claude", action="store_true")
@@ -612,7 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inst.add_argument("--json", dest="as_json", action="store_true")
     p_inst.set_defaults(func=_cmd_install_skill)
 
-    p_menu = sub.add_parser("menu", help="Open the interactive skillc wizard.")
+    p_menu = sub.add_parser("menu", help="Open the interactive skilltune wizard.")
     p_menu.set_defaults(func=_cmd_menu)
 
     return parser

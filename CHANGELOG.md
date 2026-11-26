@@ -1,9 +1,14 @@
 # Changelog
 
-All notable changes to `skillc` are documented in this file.
+All notable changes to SkillTune (`skilltune`, formerly `skillc`) are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Changed
+- Renamed project, Python package (`src/skilltune/`), CLI entrypoint (`skilltune`), zipapp archive (`skilltune.pyz`), agent skill target (`.claude/skills/skilltune`), and CI/Release workflows from `skillc` to **SkillTune** (`skilltune`), while retaining backwards-compatible detection for legacy `scripts/skillc_validate.py` outputs.
 
 ## [0.1.0] - 2026-11-26
 

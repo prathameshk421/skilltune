@@ -5,16 +5,16 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from skillc.frontmatter import parse_frontmatter
-from skillc.models import ConstraintSpec, DecisionRule, Profile, Section, SkillIR
-from skillc.parser import extract_script_invocations, parse_markdown
-from skillc.security import (
+from skilltune.frontmatter import parse_frontmatter
+from skilltune.models import ConstraintSpec, DecisionRule, Profile, Section, SkillIR
+from skilltune.parser import extract_script_invocations, parse_markdown
+from skilltune.security import (
     ensure_within_root,
     is_runtime_or_sensitive_file,
     resolve_skill_entry,
     safe_read_text,
 )
-from skillc.tokens import count_instructions, estimate_tokens
+from skilltune.tokens import count_instructions, estimate_tokens
 
 _UNTRUSTED_TERMS: list[tuple[str, str]] = [
     ("notes", "incident Notes fields"),
@@ -425,7 +425,14 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
 
     # 10. Existing validator scripts in verification sections (preserve safe script + flags)
     def _is_safe_validator_cmd(cmd: str) -> bool:
-        if cmd.startswith(("validate.py", "scripts/validate.py", "scripts/skillc_validate.py")):
+        if cmd.startswith(
+            (
+                "validate.py",
+                "scripts/validate.py",
+                "scripts/skilltune_validate.py",
+                "scripts/skillc_validate.py",
+            )
+        ):
             return False
         if not re.match(r"^scripts/[A-Za-z0-9_.-]+\.py(?:\s|$)", cmd):
             return False

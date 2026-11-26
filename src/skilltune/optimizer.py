@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 
-from skillc.frontmatter import compress_description
-from skillc.fsm import synthesize_fsm, unwrap_container_sections
-from skillc.models import (
+from skilltune.frontmatter import compress_description
+from skilltune.fsm import synthesize_fsm, unwrap_container_sections
+from skilltune.models import (
     FSMNode,
     OffloadedReference,
     Profile,
@@ -14,8 +14,8 @@ from skillc.models import (
     SkillIR,
     TableBlock,
 )
-from skillc.parser import slugify
-from skillc.tokens import estimate_tokens
+from skilltune.parser import slugify
+from skilltune.tokens import estimate_tokens
 
 _HIGH_CRITICALITY_RE = re.compile(
     r"\b(?:security_boundary|untrusted|hard\s+red\s+flag|scam|never\s+fabricate|"

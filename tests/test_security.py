@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from skillc.security import audit_skill, ensure_within_root, validate_output_dir
+from skilltune.security import audit_skill, ensure_within_root, validate_output_dir
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -119,8 +119,8 @@ def test_audit_catches_shell_yaml_and_import_aliases(tmp_path: Path) -> None:
 
 
 def test_parser_html_tags_and_compiler_runtime_symlink_and_collision(tmp_path: Path) -> None:
-    from skillc.compiler import compile_skill
-    from skillc.parser import parse_blocks
+    from skilltune.compiler import compile_skill
+    from skilltune.parser import parse_blocks
 
     # Must not hang on standard HTML tags or stray headings
     blocks = parse_blocks("<details>\n<summary>More</summary>\n</details>\n# Stray\n<strong>ok</strong>\n")

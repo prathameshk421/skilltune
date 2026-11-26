@@ -1,4 +1,4 @@
-"""Typed intermediate representation and report models for skillc."""
+"""Typed intermediate representation and report models for skilltune."""
 
 from __future__ import annotations
 

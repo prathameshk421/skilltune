@@ -10,9 +10,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from skillc.frontmatter import _DANGEROUS_YAML_TAG_RE, parse_frontmatter
-from skillc.models import AuditReport, Finding, Severity
-from skillc.parser import extract_markdown_links, extract_xml_blocks
+from skilltune.frontmatter import _DANGEROUS_YAML_TAG_RE, parse_frontmatter
+from skilltune.models import AuditReport, Finding, Severity
+from skilltune.parser import extract_markdown_links, extract_xml_blocks
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 
@@ -863,7 +863,7 @@ def find_validator_script(skill_dir: Path) -> Path | None:
     scripts_dir = skill_dir / "scripts"
     if not scripts_dir.is_dir():
         return None
-    for name in ("skillc_validate.py", "validate.py"):
+    for name in ("skilltune_validate.py", "skillc_validate.py", "validate.py"):
         candidate = scripts_dir / name
         if candidate.is_file():
             return ensure_within_root(candidate, skill_dir)

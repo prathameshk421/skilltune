@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "skillc"
+name = "skilltune"
 dynamic = ["version"]
 description = "Compiler, linter, and security auditor for FSM-Verified Hybrid LLM Skill Packages."
 readme = "README.md"
@@ -29,25 +29,25 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/prathameshk421/skillc"
-Repository = "https://github.com/prathameshk421/skillc"
-Issues = "https://github.com/prathameshk421/skillc/issues"
-Documentation = "https://github.com/prathameshk421/skillc/blob/main/docs/spec.md"
+Homepage = "https://github.com/prathameshk421/skilltune"
+Repository = "https://github.com/prathameshk421/skilltune"
+Issues = "https://github.com/prathameshk421/skilltune/issues"
+Documentation = "https://github.com/prathameshk421/skilltune/blob/main/docs/spec.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.6", "build>=1.2", "twine>=5.0"]
 
 [project.scripts]
-skillc = "skillc.cli:main"
+skilltune = "skilltune.cli:main"
 
 [tool.setuptools.dynamic]
-version = {attr = "skillc.__version__"}
+version = {attr = "skilltune.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-skillc = ["py.typed"]
+skilltune = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -60,4 +60,4 @@ target-version = "py310"
 select = ["E", "F", "I", "W", "B", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
-"src/skillc/validator_gen.py" = ["E501"]
+"src/skilltune/validator_gen.py" = ["E501"]

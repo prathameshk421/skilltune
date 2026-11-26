@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from skillc.compiler import compile_skill, diff_skills
-from skillc.models import Profile
+from skilltune.compiler import compile_skill, diff_skills
+from skilltune.models import Profile
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

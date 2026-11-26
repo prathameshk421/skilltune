@@ -5,23 +5,23 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from skillc.analyzer import extract_constraints
-from skillc.frontmatter import parse_frontmatter
-from skillc.fsm import validate_mermaid_fsm
-from skillc.models import Finding, LintReport, Severity, TableBlock
-from skillc.parser import (
+from skilltune.analyzer import extract_constraints
+from skilltune.frontmatter import parse_frontmatter
+from skilltune.fsm import validate_mermaid_fsm
+from skilltune.models import Finding, LintReport, Severity, TableBlock
+from skilltune.parser import (
     extract_markdown_links,
     extract_script_invocations,
     extract_xml_blocks,
     parse_markdown,
 )
-from skillc.security import (
+from skilltune.security import (
     ensure_within_root,
     is_runtime_or_sensitive_file,
     resolve_skill_entry,
     safe_read_text,
 )
-from skillc.tokens import count_instructions, estimate_tokens
+from skilltune.tokens import count_instructions, estimate_tokens
 
 _MERMAID_FENCE_RE = re.compile(r"```mermaid\s*\n(.*?)\n```", re.DOTALL)
 _UNTRUSTED_HINT_RE = re.compile(
@@ -106,7 +106,7 @@ def lint_skill_text(
                 message=f"SKILL.md is ~{raw_tokens} tokens (>5000 triggers severe context rot)",
                 line=1,
                 file="SKILL.md",
-                remediation="Compile with skillc to offload tables and auxiliary prose to references/.",
+                remediation="Compile with skilltune to offload tables and auxiliary prose to references/.",
             )
         )
     elif raw_tokens > 2500:
@@ -282,6 +282,7 @@ def lint_skill_text(
         or "output_and_tdd_gate" in xml_by_tag
         or bool(constraints.existing_validators)
         or "validate.py" in body
+        or "skilltune_validate.py" in body
         or "skillc_validate.py" in body
     )
     if has_deterministic_rules and not has_gate:
@@ -295,7 +296,7 @@ def lint_skill_text(
                 ),
                 line=body_start,
                 file="SKILL.md",
-                remediation="Compile with skillc to generate scripts/validate.py and <verification_gate>.",
+                remediation="Compile with skilltune to generate scripts/validate.py and <verification_gate>.",
             )
         )
 

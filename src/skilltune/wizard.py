@@ -1,22 +1,22 @@
-"""Interactive terminal wizard for zero-memorization skillc workflows."""
+"""Interactive terminal wizard for zero-memorization skilltune workflows."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
 
-from skillc.compiler import compile_skill, validate_output
-from skillc.discovery import (
+from skilltune.compiler import compile_skill, validate_output
+from skilltune.discovery import (
     auto_discover_workspace_skills,
     default_output_path,
     discover_skills,
     is_multi_skill_dir,
-    is_prior_skillc_output,
+    is_prior_skilltune_output,
 )
-from skillc.linter import lint_skill
-from skillc.models import Profile
-from skillc.scaffold import init_skill, install_agent_skill
-from skillc.security import audit_skill
+from skilltune.linter import lint_skill
+from skilltune.models import Profile
+from skilltune.scaffold import init_skill, install_agent_skill
+from skilltune.security import audit_skill
 
 
 def _resolve_profile(raw: str) -> Profile:
@@ -66,7 +66,7 @@ def run_wizard(
     try:
         while True:
             discovered = auto_discover_workspace_skills(cwd)
-            print_fn("\n=== skillc Interactive Menu ===")
+            print_fn("\n=== SkillTune Interactive Menu ===")
             if discovered:
                 print_fn("Detected skills:")
                 for idx, sk in enumerate(discovered, start=1):
@@ -78,7 +78,7 @@ def run_wizard(
             print_fn("  1) Compile skill(s) to .compiled packages")
             print_fn("  2) Check skill(s) (lint + security)")
             print_fn("  3) Create a new starter skill (init)")
-            print_fn("  4) Install skillc for your coding agent")
+            print_fn("  4) Install skilltune for your coding agent")
             print_fn("  5) Validate a generated output file")
             print_fn("  6) Quit (q)")
 
@@ -100,11 +100,11 @@ def run_wizard(
                     profile = _resolve_profile(prof_raw)
                     for tgt in targets:
                         dest = default_output_path(tgt)
-                        eff_force = is_prior_skillc_output(dest)
+                        eff_force = is_prior_skilltune_output(dest)
                         if is_multi_skill_dir(tgt):
                             for child in discover_skills(tgt):
                                 c_dest = dest / child.name
-                                c_force = eff_force or is_prior_skillc_output(c_dest)
+                                c_force = eff_force or is_prior_skilltune_output(c_dest)
                                 res = compile_skill(child, c_dest, profile=profile, force=c_force)
                                 tok = res.diff_report
                                 delta = f"{tok.token_reduction_pct:+.1f}%" if tok else ""
@@ -131,21 +131,21 @@ def run_wizard(
                     print_fn(f"[OK] Created starter skill at {skill_md} (validator: {val_py})")
                 elif action == "4":
                     print_fn("Install target:")
-                    print_fn("  1) Claude Code (.claude/skills/skillc) [default]")
-                    print_fn("  2) Codex (.codex/skills/skillc)")
-                    print_fn("  3) Antigravity / Agents (.agents/skills/skillc)")
-                    print_fn("  4) Global Claude (~/.claude/skills/skillc)")
+                    print_fn("  1) Claude Code (.claude/skills/skilltune) [default]")
+                    print_fn("  2) Codex (.codex/skills/skilltune)")
+                    print_fn("  3) Antigravity / Agents (.agents/skills/skilltune)")
+                    print_fn("  4) Global Claude (~/.claude/skills/skilltune)")
                     tchoice = input_fn("Choose [1-4 or custom path]: ").strip()
                     target_map = {
-                        "": cwd / ".claude/skills/skillc",
-                        "1": cwd / ".claude/skills/skillc",
-                        "2": cwd / ".codex/skills/skillc",
-                        "3": cwd / ".agents/skills/skillc",
-                        "4": Path.home() / ".claude/skills/skillc",
+                        "": cwd / ".claude/skills/skilltune",
+                        "1": cwd / ".claude/skills/skilltune",
+                        "2": cwd / ".codex/skills/skilltune",
+                        "3": cwd / ".agents/skills/skilltune",
+                        "4": Path.home() / ".claude/skills/skilltune",
                     }
                     inst_dir = target_map.get(tchoice, Path(tchoice))
                     skill_md, _ = install_agent_skill(inst_dir, force=True)
-                    print_fn(f"[OK] Installed skillc agent skill at {skill_md}")
+                    print_fn(f"[OK] Installed skilltune agent skill at {skill_md}")
                 elif action == "5":
                     pkg_raw = input_fn("Compiled package folder: ").strip()
                     out_raw = input_fn("Output file to check: ").strip()

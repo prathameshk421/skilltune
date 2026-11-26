@@ -6,12 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from skillc.analyzer import analyze_skill
-from skillc.compiler import compile_skill
-from skillc.frontmatter import compress_description
-from skillc.linter import lint_skill
-from skillc.models import Profile
-from skillc.security import audit_skill
+from skilltune.analyzer import analyze_skill
+from skilltune.compiler import compile_skill
+from skilltune.frontmatter import compress_description
+from skilltune.linter import lint_skill
+from skilltune.models import Profile
+from skilltune.security import audit_skill
 
 
 def test_compress_description_no_dangling_stopwords() -> None:

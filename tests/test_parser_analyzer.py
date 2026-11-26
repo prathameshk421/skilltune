@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from skillc.analyzer import analyze_skill
-from skillc.models import Profile
-from skillc.parser import extract_xml_blocks, parse_markdown
+from skilltune.analyzer import analyze_skill
+from skilltune.models import Profile
+from skilltune.parser import extract_xml_blocks, parse_markdown
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

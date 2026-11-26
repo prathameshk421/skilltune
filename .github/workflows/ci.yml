@@ -32,11 +32,11 @@ jobs:
         run: ruff check src tests evals scripts
       - name: Run CLI self-checks
         run: |
-          skillc --version
-          skillc init "$RUNNER_TEMP/init-skill"
-          skillc check "$RUNNER_TEMP/init-skill" --strict
-          skillc install-skill -o "$RUNNER_TEMP/agent-skill"
-          skillc check "$RUNNER_TEMP/agent-skill" --strict
+          skilltune --version
+          skilltune init "$RUNNER_TEMP/init-skill"
+          skilltune check "$RUNNER_TEMP/init-skill" --strict
+          skilltune install-skill -o "$RUNNER_TEMP/agent-skill"
+          skilltune check "$RUNNER_TEMP/agent-skill" --strict
 
   test:
     name: Test (${{ matrix.os }} / Python ${{ matrix.python-version }})
@@ -84,15 +84,15 @@ jobs:
         run: |
           python -m build
           twine check --strict dist/*
-          python scripts/build_zipapp.py --output dist/skillc.pyz
+          python scripts/build_zipapp.py --output dist/skilltune.pyz
       - name: Smoke-test isolated zero-dependency wheel and zipapp
         run: |
           python -m venv "$RUNNER_TEMP/smoke-venv"
           "$RUNNER_TEMP/smoke-venv/bin/pip" install --no-deps dist/*.whl
-          "$RUNNER_TEMP/smoke-venv/bin/skillc" --version
-          "$RUNNER_TEMP/smoke-venv/bin/skillc" init "$RUNNER_TEMP/smoke-skill"
-          "$RUNNER_TEMP/smoke-venv/bin/skillc" check "$RUNNER_TEMP/smoke-skill" --strict
-          "$RUNNER_TEMP/smoke-venv/bin/skillc" "$RUNNER_TEMP/smoke-skill" -o "$RUNNER_TEMP/smoke-compiled" -p small
-          python3 -I dist/skillc.pyz --version
-          python3 -I dist/skillc.pyz init "$RUNNER_TEMP/zipapp-skill"
-          python3 -I dist/skillc.pyz check "$RUNNER_TEMP/zipapp-skill" --strict
+          "$RUNNER_TEMP/smoke-venv/bin/skilltune" --version
+          "$RUNNER_TEMP/smoke-venv/bin/skilltune" init "$RUNNER_TEMP/smoke-skill"
+          "$RUNNER_TEMP/smoke-venv/bin/skilltune" check "$RUNNER_TEMP/smoke-skill" --strict
+          "$RUNNER_TEMP/smoke-venv/bin/skilltune" "$RUNNER_TEMP/smoke-skill" -o "$RUNNER_TEMP/smoke-compiled" -p small
+          python3 -I dist/skilltune.pyz --version
+          python3 -I dist/skilltune.pyz init "$RUNNER_TEMP/zipapp-skill"
+          python3 -I dist/skilltune.pyz check "$RUNNER_TEMP/zipapp-skill" --strict

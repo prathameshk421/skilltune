@@ -80,7 +80,7 @@ def collect_results(outputs_dir: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Grade skillc A/B evaluation outputs.")
+    parser = argparse.ArgumentParser(description="Grade skilltune A/B evaluation outputs.")
     parser.add_argument(
         "--outputs-dir",
         type=Path,

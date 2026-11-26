@@ -7,8 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from skillc.compiler import compile_skill
-from skillc.models import Profile
+from skilltune.compiler import compile_skill
+from skilltune.models import Profile
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

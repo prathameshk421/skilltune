@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 
-from skillc.frontmatter import render_frontmatter
-from skillc.fsm import render_mermaid
-from skillc.models import Profile, SkillIR
+from skilltune.frontmatter import render_frontmatter
+from skilltune.fsm import render_mermaid
+from skilltune.models import Profile, SkillIR
 
 
 def _rewrite_local_links(text: str, ir: SkillIR) -> str:

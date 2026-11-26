@@ -6,13 +6,13 @@ import os
 import shutil
 from pathlib import Path
 
-from skillc.analyzer import analyze_skill
-from skillc.emitter import emit_skill_md
-from skillc.linter import lint_skill, lint_skill_text
-from skillc.models import CompileResult, DiffReport, Profile, SkillIR
-from skillc.optimizer import optimize_ir
-from skillc.parser import extract_script_invocations
-from skillc.security import (
+from skilltune.analyzer import analyze_skill
+from skilltune.emitter import emit_skill_md
+from skilltune.linter import lint_skill, lint_skill_text
+from skilltune.models import CompileResult, DiffReport, Profile, SkillIR
+from skilltune.optimizer import optimize_ir
+from skilltune.parser import extract_script_invocations
+from skilltune.security import (
     audit_skill,
     ensure_within_root,
     is_runtime_or_sensitive_file,
@@ -21,8 +21,8 @@ from skillc.security import (
     safe_read_text,
     validate_output_dir,
 )
-from skillc.tokens import count_instructions, estimate_tokens
-from skillc.validator_gen import generate_validator_script
+from skilltune.tokens import count_instructions, estimate_tokens
+from skilltune.validator_gen import generate_validator_script
 
 _COMPANION_ASSET_DIRS = frozenset(
     {
@@ -216,7 +216,7 @@ def compile_skill(
 
     validator_rel = "scripts/validate.py"
     if is_dir and (src_root / "scripts" / "validate.py").exists():
-        validator_rel = "scripts/skillc_validate.py"
+        validator_rel = "scripts/skilltune_validate.py"
 
     compiled_md = emit_skill_md(ir, validator_rel_path=validator_rel)
     validator_code = generate_validator_script(ir)

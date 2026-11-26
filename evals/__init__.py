@@ -1,4 +1,4 @@
-"""Sanitized deterministic evaluation rubrics and runner for skillc A/B testing."""
+"""Sanitized deterministic evaluation rubrics and runner for skilltune A/B testing."""
 
 from __future__ import annotations
 

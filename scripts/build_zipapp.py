@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a standalone, zero-dependency executable zipapp archive (skillc.pyz)."""
+"""Build a standalone, zero-dependency executable zipapp archive (skilltune.pyz)."""
 
 from __future__ import annotations
 
@@ -13,18 +13,18 @@ import zipapp
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SRC_PKG = REPO_ROOT / "src" / "skillc"
+SRC_PKG = REPO_ROOT / "src" / "skilltune"
 
 
 def build_zipapp(output_path: Path) -> Path:
-    """Package ``src/skillc`` into an executable ``.pyz`` archive and smoke-test it."""
+    """Package ``src/skilltune`` into an executable ``.pyz`` archive and smoke-test it."""
     if not SRC_PKG.is_dir():
         raise FileNotFoundError(f"Source package not found: {SRC_PKG}")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         stage_dir = Path(tmp) / "app"
-        pkg_dest = stage_dir / "skillc"
+        pkg_dest = stage_dir / "skilltune"
         shutil.copytree(
             SRC_PKG,
             pkg_dest,
@@ -34,7 +34,7 @@ def build_zipapp(output_path: Path) -> Path:
             source=stage_dir,
             target=output_path,
             interpreter="/usr/bin/env python3",
-            main="skillc.cli:main",
+            main="skilltune.cli:main",
             compressed=True,
         )
 
@@ -49,7 +49,7 @@ def build_zipapp(output_path: Path) -> Path:
         shell=False,
         timeout=20,
     )
-    if proc.returncode != 0 or "skillc " not in proc.stdout:
+    if proc.returncode != 0 or "skilltune " not in proc.stdout:
         raise RuntimeError(
             f"Zipapp smoke check failed ({proc.returncode}): {proc.stdout}{proc.stderr}"
         )
@@ -57,13 +57,13 @@ def build_zipapp(output_path: Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build standalone skillc.pyz executable archive.")
+    parser = argparse.ArgumentParser(description="Build standalone skilltune.pyz executable archive.")
     parser.add_argument(
         "-o",
         "--output",
         type=Path,
-        default=REPO_ROOT / "dist" / "skillc.pyz",
-        help="Destination path for built zipapp (default: dist/skillc.pyz)",
+        default=REPO_ROOT / "dist" / "skilltune.pyz",
+        help="Destination path for built zipapp (default: dist/skilltune.pyz)",
     )
     args = parser.parse_args(argv)
     out = build_zipapp(args.output)

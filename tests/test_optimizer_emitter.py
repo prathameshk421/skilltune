@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from skillc.analyzer import analyze_skill
-from skillc.emitter import emit_skill_md
-from skillc.models import Profile
-from skillc.optimizer import optimize_ir
-from skillc.parser import extract_xml_blocks
-from skillc.tokens import estimate_tokens
+from skilltune.analyzer import analyze_skill
+from skilltune.emitter import emit_skill_md
+from skilltune.models import Profile
+from skilltune.optimizer import optimize_ir
+from skilltune.parser import extract_xml_blocks
+from skilltune.tokens import estimate_tokens
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

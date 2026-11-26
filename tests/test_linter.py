@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from skillc.linter import lint_skill, lint_skill_text
+from skilltune.linter import lint_skill, lint_skill_text
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

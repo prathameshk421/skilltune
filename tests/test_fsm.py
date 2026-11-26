@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from skillc.analyzer import analyze_skill
-from skillc.fsm import render_mermaid, sanitize_mermaid_label, synthesize_fsm, validate_mermaid_fsm
+from skilltune.analyzer import analyze_skill
+from skilltune.fsm import render_mermaid, sanitize_mermaid_label, synthesize_fsm, validate_mermaid_fsm
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

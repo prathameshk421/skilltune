@@ -37,10 +37,10 @@ jobs:
           python -c "
           import os, sys
           sys.path.insert(0, 'src')
-          from skillc import __version__
+          from skilltune import __version__
           tag_ver = os.environ['GITHUB_REF_NAME'].lstrip('v')
           assert __version__ == tag_ver, f'Version mismatch: tag={tag_ver} vs __version__={__version__}'
-          print(f'Verified tag v{tag_ver} == skillc {__version__}')
+          print(f'Verified tag v{tag_ver} == skilltune {__version__}')
           "
       - name: Install and run full verification
         run: |
@@ -64,18 +64,18 @@ jobs:
         run: |
           python -m build
           twine check --strict dist/*
-          python scripts/build_zipapp.py --output dist/skillc.pyz
+          python scripts/build_zipapp.py --output dist/skilltune.pyz
       - name: Smoke-test isolated wheel and zipapp
         run: |
           python -m venv "$RUNNER_TEMP/rel-venv"
           "$RUNNER_TEMP/rel-venv/bin/pip" install --no-deps dist/*.whl
-          "$RUNNER_TEMP/rel-venv/bin/skillc" --version
-          "$RUNNER_TEMP/rel-venv/bin/skillc" init "$RUNNER_TEMP/rel-skill"
-          "$RUNNER_TEMP/rel-venv/bin/skillc" check "$RUNNER_TEMP/rel-skill" --strict
-          python3 -I dist/skillc.pyz --version
-          python3 -I dist/skillc.pyz check "$RUNNER_TEMP/rel-skill" --strict
+          "$RUNNER_TEMP/rel-venv/bin/skilltune" --version
+          "$RUNNER_TEMP/rel-venv/bin/skilltune" init "$RUNNER_TEMP/rel-skill"
+          "$RUNNER_TEMP/rel-venv/bin/skilltune" check "$RUNNER_TEMP/rel-skill" --strict
+          python3 -I dist/skilltune.pyz --version
+          python3 -I dist/skilltune.pyz check "$RUNNER_TEMP/rel-skill" --strict
       - name: Generate SHA-256 checksums
-        run: (cd dist && sha256sum *.whl *.tar.gz skillc.pyz > SHA256SUMS.txt && cat SHA256SUMS.txt)
+        run: (cd dist && sha256sum *.whl *.tar.gz skilltune.pyz > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -119,11 +119,11 @@ jobs:
           fi
           if [ -n "$NOTES" ]; then
             printf '## Release %s\n\n%s\n' "$TAG" "$NOTES" > "$RUNNER_TEMP/release-notes.md"
-            gh release create "$TAG" dist/*.whl dist/*.tar.gz dist/skillc.pyz dist/SHA256SUMS.txt \
-              --title "skillc $TAG" --notes-file "$RUNNER_TEMP/release-notes.md" $FLAGS
+            gh release create "$TAG" dist/*.whl dist/*.tar.gz dist/skilltune.pyz dist/SHA256SUMS.txt \
+              --title "SkillTune $TAG" --notes-file "$RUNNER_TEMP/release-notes.md" $FLAGS
           else
-            gh release create "$TAG" dist/*.whl dist/*.tar.gz dist/skillc.pyz dist/SHA256SUMS.txt \
-              --title "skillc $TAG" --generate-notes $FLAGS
+            gh release create "$TAG" dist/*.whl dist/*.tar.gz dist/skilltune.pyz dist/SHA256SUMS.txt \
+              --title "SkillTune $TAG" --generate-notes $FLAGS
           fi
 
   pypi-publish:
@@ -133,7 +133,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && (vars.PUBLISH_PYPI == 'true' || inputs.publish_pypi == true)
     environment:
       name: pypi
-      url: https://pypi.org/p/skillc
+      url: https://pypi.org/p/skilltune
     permissions:
       id-token: write
     steps:
@@ -142,6 +142,6 @@ jobs:
           name: dist-artifacts
           path: dist
       - name: Keep only wheel and sdist for PyPI
-        run: rm -f dist/skillc.pyz dist/SHA256SUMS.txt
+        run: rm -f dist/skilltune.pyz dist/SHA256SUMS.txt
       - name: Publish to PyPI via Trusted Publishing
         uses: pypa/gh-action-pypi-publish@release/v1

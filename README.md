@@ -1,4 +1,4 @@
-# `skillc` — LLM Skill Compiler & Package Utility
+# SkillTune (`skilltune`) — LLM Skill Compiler & Package Utility
 
 **Purpose:** Compile prose `SKILL.md` files into verified hybrid skill packages.  
 **Runtime:** Python 3.10+ standard library only. Zero runtime dependencies.  
@@ -9,40 +9,40 @@
 ## 1. Safety Precautions
 
 > **WARNING**  
-> External `SKILL.md` files and scripts are untrusted data. Run `skillc check` or `skillc audit` on third-party packages before you execute their scripts.
+> External `SKILL.md` files and scripts are untrusted data. Run `skilltune check` or `skilltune audit` on third-party packages before you execute their scripts.
 
 > **CAUTION**  
-> Do not compile sensitive files for public sharing. By default, `skillc` excludes `profile.md`, `history.md`, `.env*`, `state/`, `.venv/`, and key files unless you pass `--copy-runtime`.
+> Do not compile sensitive files for public sharing. By default, `skilltune` excludes `profile.md`, `history.md`, `.env*`, `state/`, `.venv/`, and key files unless you pass `--copy-runtime`.
 
 > **NOTE**  
-> Re-compiling to the default `<name>.compiled` folder refreshes existing `skillc` output only. Non-`skillc` directories remain protected unless you pass `-f`.
+> Re-compiling to the default `<name>.compiled` folder refreshes existing `skilltune` output only. Non-`skilltune` directories remain protected unless you pass `-f`.
 
 ---
 
-## 2. Install `skillc`
+## 2. Install `skilltune`
 
 Choose one install method:
 
 ### Option A: Global CLI Tool (`uv` or `pipx`)
 
-Install `skillc` globally without cloning the repository:
+Install `skilltune` globally without cloning the repository:
 
 ```bash
-uv tool install git+https://github.com/prathameshk421/skillc.git
+uv tool install git+https://github.com/prathameshk421/skilltune.git
 ```
 
 Or with `pipx`:
 
 ```bash
-pipx install git+https://github.com/prathameshk421/skillc.git
+pipx install git+https://github.com/prathameshk421/skilltune.git
 ```
 
-### Option B: Standalone Zipapp (`skillc.pyz`)
+### Option B: Standalone Zipapp (`skilltune.pyz`)
 
-Download `skillc.pyz` from GitHub Releases. Run it directly with Python 3.10 or newer:
+Download `skilltune.pyz` from GitHub Releases. Run it directly with Python 3.10 or newer:
 
 ```bash
-python3 skillc.pyz ./my-skill
+python3 skilltune.pyz ./my-skill
 ```
 
 ### Option C: Local Editable Source Install
@@ -64,8 +64,8 @@ pip install -e ".[dev]"
 Confirm the command works:
 
 ```bash
-skillc --version
-skillc --help
+skilltune --version
+skilltune --help
 ```
 
 ---
@@ -74,28 +74,28 @@ skillc --help
 
 Choose one of three paths. You do not need to memorize flags.
 
-### Method A: Let Your Coding Agent Run `skillc`
+### Method A: Let Your Coding Agent Run `skilltune`
 
-Install `skillc` as a skill for your coding agent:
+Install `skilltune` as a skill for your coding agent:
 
 ```bash
-skillc install-skill
+skilltune install-skill
 ```
 
 Select a specific tool folder if needed:
 
 ```bash
-skillc install-skill --claude     # .claude/skills/skillc (default)
-skillc install-skill --codex      # .codex/skills/skillc
-skillc install-skill --agents     # .agents/skills/skillc
-skillc install-skill --global     # ~/.claude/skills/skillc
+skilltune install-skill --claude     # .claude/skills/skilltune (default)
+skilltune install-skill --codex      # .codex/skills/skilltune
+skilltune install-skill --agents     # .agents/skills/skilltune
+skilltune install-skill --global     # ~/.claude/skills/skilltune
 ```
 
 After installation, ask your agent in plain English:
 
 ```text
-Compile my skills in .claude/skills/ with skillc using the small profile.
-Check all skills in this project with skillc and fix any lint errors.
+Compile my skills in .claude/skills/ with skilltune using the small profile.
+Check all skills in this project with skilltune and fix any lint errors.
 ```
 
 ### Method B: One-Command Compile & Check
@@ -103,45 +103,45 @@ Check all skills in this project with skillc and fix any lint errors.
 Compile a single skill file or folder without output flags:
 
 ```bash
-skillc ./my-skill
+skilltune ./my-skill
 ```
 
 This creates a sibling `./my-skill.compiled` package. Compile for smaller or flash models with `-p small`:
 
 ```bash
-skillc ./my-skill -p small
+skilltune ./my-skill -p small
 ```
 
 Compile every skill in a parent folder in one step:
 
 ```bash
-skillc .claude/skills/
+skilltune .claude/skills/
 ```
 
 Run both lint and security checks across your workspace:
 
 ```bash
-skillc check
+skilltune check
 ```
 
 Create a new starter skill with a working validator:
 
 ```bash
-skillc init ./my-new-skill
+skilltune init ./my-new-skill
 ```
 
 ### Method C: Interactive Menu
 
-Run `skillc` with no arguments in a terminal:
+Run `skilltune` with no arguments in a terminal:
 
 ```bash
-skillc
+skilltune
 ```
 
 Or open the menu explicitly:
 
 ```bash
-skillc menu
+skilltune menu
 ```
 
 The menu detects skills in the current folder. Select a number to compile, check, initialize, install, or validate outputs.
@@ -152,18 +152,18 @@ The menu detects skills in the current folder. Select a number to compile, check
 
 | Command | Action | Example |
 | :--- | :--- | :--- |
-| `skillc` | Open interactive menu in TTY, or print quick help | `skillc` |
-| `skillc <path>` | Compile a file, skill folder, or multi-skill folder | `skillc ./my-skill -p small` |
-| `skillc compile <path>` | Explicit compile command with custom options | `skillc compile ./my-skill -o ./out -f` |
-| `skillc check [path]` | Run lint and security audit together | `skillc check --strict` |
-| `skillc init [path]` | Create a starter hybrid `SKILL.md` and `validate.py` | `skillc init ./triage-skill` |
-| `skillc install-skill` | Install `skillc` instructions for your coding agent | `skillc install-skill --codex` |
-| `skillc lint <path>` | Check structure, tokens, Mermaid graph, and links | `skillc lint ./my-skill.compiled --strict` |
-| `skillc audit <path>` | Audit symlinks, scripts, YAML, shell, secrets, and PII | `skillc audit ./my-skill --fail-on high` |
-| `skillc validate <pkg> <out>` | Run the compiled `scripts/validate.py` gate | `skillc validate ./my-skill.compiled out.md` |
-| `skillc inspect <path>` | Show extracted IR, FSM nodes, and offload list | `skillc inspect ./my-skill --json` |
-| `skillc diff <orig> <comp>` | Compare token counts, density, and constraint coverage | `skillc diff ./my-skill ./my-skill.compiled` |
-| `skillc menu` | Open interactive terminal menu explicitly | `skillc menu` |
+| `skilltune` | Open interactive menu in TTY, or print quick help | `skilltune` |
+| `skilltune <path>` | Compile a file, skill folder, or multi-skill folder | `skilltune ./my-skill -p small` |
+| `skilltune compile <path>` | Explicit compile command with custom options | `skilltune compile ./my-skill -o ./out -f` |
+| `skilltune check [path]` | Run lint and security audit together | `skilltune check --strict` |
+| `skilltune init [path]` | Create a starter hybrid `SKILL.md` and `validate.py` | `skilltune init ./triage-skill` |
+| `skilltune install-skill` | Install `skilltune` instructions for your coding agent | `skilltune install-skill --codex` |
+| `skilltune lint <path>` | Check structure, tokens, Mermaid graph, and links | `skilltune lint ./my-skill.compiled --strict` |
+| `skilltune audit <path>` | Audit symlinks, scripts, YAML, shell, secrets, and PII | `skilltune audit ./my-skill --fail-on high` |
+| `skilltune validate <pkg> <out>` | Run the compiled `scripts/validate.py` gate | `skilltune validate ./my-skill.compiled out.md` |
+| `skilltune inspect <path>` | Show extracted IR, FSM nodes, and offload list | `skilltune inspect ./my-skill --json` |
+| `skilltune diff <orig> <comp>` | Compare token counts, density, and constraint coverage | `skilltune diff ./my-skill ./my-skill.compiled` |
+| `skilltune menu` | Open interactive terminal menu explicitly | `skilltune menu` |
 
 ### Profiles (`-p` / `--profile`)
 

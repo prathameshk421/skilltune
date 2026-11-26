@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from skillc.frontmatter import compress_description, parse_frontmatter, render_frontmatter
-from skillc.tokens import estimate_tokens
+from skilltune.frontmatter import compress_description, parse_frontmatter, render_frontmatter
+from skilltune.tokens import estimate_tokens
 
 
 def test_parse_bom_crlf_and_folded_scalar() -> None:

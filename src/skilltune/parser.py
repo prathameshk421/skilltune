@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from skillc.models import (
+from skilltune.models import (
     BlockquoteBlock,
     CodeBlock,
     ListBlock,

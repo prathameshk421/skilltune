@@ -1,10 +1,10 @@
-"""Module entry point for ``python3 -m skillc``."""
+"""Module entry point for ``python3 -m skilltune``."""
 
 from __future__ import annotations
 
 import sys
 
-from skillc.cli import main
+from skilltune.cli import main
 
 if __name__ == "__main__":
     sys.exit(main())

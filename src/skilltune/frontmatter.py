@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from skillc.models import Frontmatter
-from skillc.tokens import estimate_tokens
+from skilltune.models import Frontmatter
+from skilltune.tokens import estimate_tokens
 
 _DANGEROUS_YAML_TAG_RE = re.compile(
     r"(?:^|\s)!!(?:python/|binary|js/|ruby/|perl/|php/|map|omap|pairs|set)\S*",

@@ -1,4 +1,4 @@
-"""CLI integration tests across all skillc subcommands."""
+"""CLI integration tests across all skilltune subcommands."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def _cli(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "skillc", *args],
+        [sys.executable, "-m", "skilltune", *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
