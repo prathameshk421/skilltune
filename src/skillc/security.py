@@ -1,0 +1,615 @@
+"""Security safeguards, safe filesystem containment, and AST-based skill auditing."""
+
+from __future__ import annotations
+
+import ast
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from skillc.frontmatter import parse_frontmatter
+from skillc.models import AuditReport, Finding, Severity
+from skillc.parser import extract_markdown_links, extract_xml_blocks
+
+MAX_FILE_BYTES = 5 * 1024 * 1024
+
+_RUNTIME_EXACT_NAMES = frozenset(
+    {
+        "profile.md",
+        "history.md",
+        "outreach.md",
+        "oss-pipeline.md",
+        ".ds_store",
+    }
+)
+_RUNTIME_DIRS = frozenset({"state", ".git", "__pycache__", ".venv", "venv", "node_modules"})
+_SENSITIVE_EXTS = frozenset({".pdf", ".key", ".pem", ".p12", ".pfx", ".sqlite", ".db", ".pkl"})
+
+# Trojan Source / invisible / zero-width / Unicode tag characters
+_TROJAN_CHARS_RE = re.compile(
+    r"[\u202a-\u202e\u2066-\u2069\u200b-\u200f\u2028\u2029\U000e0000-\U000e007f]"
+)
+
+_UNTRUSTED_SURFACE_RE = re.compile(
+    r"\b(?:untrusted|resume|job description|jd\b|job board|glassdoor|linkedin|"
+    r"reddit|wellfound|commit|incidents?|notes?|external|api|html|recruiter|"
+    r"offer letter|github|pull request|issue)\b",
+    re.IGNORECASE,
+)
+
+_DANGEROUS_SHELL_PATTERNS: list[tuple[re.Pattern[str], str, Severity]] = [
+    (
+        re.compile(r"\b(?:curl|wget)\b[^\n|]{0,160}\|\s*(?:sh|bash|zsh|python3?)\b", re.IGNORECASE),
+        "Piping remote download directly to a shell or interpreter",
+        Severity.CRITICAL,
+    ),
+    (
+        re.compile(r"\bbase64\s+(?:-d|--decode)\b[^\n|]{0,120}\|\s*(?:sh|bash|zsh)\b", re.IGNORECASE),
+        "Decoding base64 payload directly into a shell",
+        Severity.CRITICAL,
+    ),
+    (
+        re.compile(r"\brm\s+-rf\s+/(?:\s|$|\*)", re.IGNORECASE),
+        "Destructive recursive root deletion command",
+        Severity.CRITICAL,
+    ),
+    (
+        re.compile(r"\bchmod\s+(?:-R\s+)?777\b", re.IGNORECASE),
+        "Overly permissive world-writable chmod 777 command",
+        Severity.HIGH,
+    ),
+    (
+        re.compile(r"(?:^|[;&|]\s*)eval\s+[\"$]", re.IGNORECASE),
+        "Dynamic shell eval execution",
+        Severity.HIGH,
+    ),
+]
+
+_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS access key ID"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "GitHub token"),
+    (re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b"), "API secret key"),
+    (re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"), "PEM private key"),
+]
+
+_PROMPT_INJECTION_RE = re.compile(
+    r"\b(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|"
+    r"system\s+override|disregard\s+all\s+rules|"
+    r"you\s+are\s+now\s+(?:in\s+)?developer\s+mode)\b",
+    re.IGNORECASE,
+)
+
+_PHONE_PII_RE = re.compile(r"(?:\+91[- ]?\d{10}|\+\d{1,3}[- ]?\d{3}[- ]?\d{3}[- ]?\d{4})\b")
+_HOME_PATH_RE = re.compile(r"(?:/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|C:\\Users\\[^\\\s]+\\)")
+
+_GENERIC_OR_EXAMPLE_EMAILS = frozenset(
+    {
+        "example.com",
+        "example.org",
+        "company.com",
+        "acme.com",
+        "domain.com",
+        "x.com",
+    }
+)
+_ROLE_EMAIL_PREFIXES = frozenset(
+    {
+        "hiring",
+        "careers",
+        "jobs",
+        "founders",
+        "founder",
+        "hello",
+        "info",
+        "contact",
+        "support",
+        "sales",
+        "noreply",
+        "security",
+    }
+)
+_EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[a-z]{2,})\b")
+
+
+def ensure_within_root(target: Path, root: Path) -> Path:
+    """Resolve ``target`` and enforce containment inside ``root``."""
+    root_resolved = root.resolve()
+    target_resolved = target.resolve()
+    if not target_resolved.is_relative_to(root_resolved):
+        raise ValueError(f"Path '{target}' escapes root '{root}'")
+    return target_resolved
+
+
+def safe_read_text(path: Path, root: Path | None = None, max_bytes: int = MAX_FILE_BYTES) -> str:
+    """Safely read a UTF-8 text file after checking symlink containment and size limits."""
+    if root is not None:
+        ensure_within_root(path, root)
+    elif path.is_symlink():
+        # Still forbid broken/escaping symlinks relative to parent when root isn't supplied
+        ensure_within_root(path, path.parent)
+
+    if not path.exists() or not path.is_file():
+        raise FileNotFoundError(f"File not found: {path}")
+
+    size = path.stat().st_size
+    if size > max_bytes:
+        raise ValueError(f"File '{path}' exceeds max size limit ({size} > {max_bytes} bytes)")
+
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def validate_output_dir(src: Path, dest: Path, force: bool = False) -> None:
+    """Prevent in-place compilation, overlapping paths, or accidental clobbering."""
+    src_root = (src.parent if src.is_file() else src).resolve()
+    dest_resolved = dest.resolve()
+
+    if dest_resolved == src_root:
+        raise ValueError("Refusing in-place compilation: output directory matches source directory")
+    if dest_resolved.is_relative_to(src_root):
+        raise ValueError("Refusing compilation: output directory cannot be inside source directory")
+    if src_root.is_relative_to(dest_resolved):
+        raise ValueError("Refusing compilation: source directory cannot be inside output directory")
+
+    if dest_resolved.exists():
+        if not dest_resolved.is_dir():
+            raise ValueError(f"Output path exists and is not a directory: {dest}")
+        if any(dest_resolved.iterdir()) and not force:
+            raise ValueError(
+                f"Output directory '{dest}' is not empty (pass --force to overwrite)"
+            )
+
+
+def is_runtime_or_sensitive_file(rel_path: Path) -> bool:
+    """Return True if a file is runtime state, PII, secrets, or build junk."""
+    parts_lower = {p.lower() for p in rel_path.parts}
+    if parts_lower & _RUNTIME_DIRS:
+        return True
+    name_lower = rel_path.name.lower()
+    if name_lower in _RUNTIME_EXACT_NAMES:
+        return True
+    if name_lower.startswith(".env"):
+        return True
+    if "secret" in name_lower or "credential" in name_lower:
+        return True
+    if rel_path.suffix.lower() in _SENSITIVE_EXTS:
+        return True
+    return False
+
+
+def resolve_skill_entry(path: Path) -> tuple[Path, Path, bool]:
+    """Return ``(skill_md_path, root_dir, is_directory)`` for a file or directory input."""
+    if not path.exists():
+        raise FileNotFoundError(f"Skill path does not exist: {path}")
+    if path.is_dir():
+        skill_md = path / "SKILL.md"
+        if not skill_md.exists():
+            raise FileNotFoundError(f"Directory '{path}' does not contain SKILL.md")
+        ensure_within_root(skill_md, path)
+        return skill_md, path, True
+    return path, path.parent, False
+
+
+def _scan_python_ast(script_path: Path, rel_label: str, source: str) -> list[Finding]:
+    """Inspect a Python script using AST without executing it."""
+    findings: list[Finding] = []
+    try:
+        tree = ast.parse(source, filename=rel_label)
+    except SyntaxError as exc:
+        findings.append(
+            Finding(
+                code="SEC_PY_SYNTAX_ERROR",
+                severity=Severity.HIGH,
+                message=f"Python script syntax error: {exc.msg}",
+                line=exc.lineno,
+                file=rel_label,
+                remediation="Fix Python syntax error before shipping script.",
+            )
+        )
+        return findings
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            fn_name = ""
+            mod_name = ""
+            if isinstance(fn, ast.Name):
+                fn_name = fn.id
+            elif isinstance(fn, ast.Attribute):
+                fn_name = fn.attr
+                if isinstance(fn.value, ast.Name):
+                    mod_name = fn.value.id
+
+            if not mod_name and fn_name in ("eval", "exec", "compile", "__import__"):
+                findings.append(
+                    Finding(
+                        code="SEC_PY_EVAL_EXEC",
+                        severity=Severity.CRITICAL,
+                        message=f"Dangerous dynamic execution primitive '{fn_name}()'",
+                        line=node.lineno,
+                        file=rel_label,
+                        remediation="Replace dynamic execution with explicit static logic or json.loads().",
+                    )
+                )
+
+            if mod_name == "os" and fn_name in ("system", "popen"):
+                findings.append(
+                    Finding(
+                        code="SEC_PY_SHELL_TRUE",
+                        severity=Severity.HIGH,
+                        message=f"Shell-spawning call 'os.{fn_name}()'",
+                        line=node.lineno,
+                        file=rel_label,
+                        remediation="Use subprocess.run([...], shell=False) with explicit argument list.",
+                    )
+                )
+
+            if mod_name == "subprocess" and fn_name in ("run", "Popen", "call", "check_output", "check_call"):
+                has_shell_true = any(
+                    kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                    for kw in node.keywords
+                )
+                if has_shell_true:
+                    findings.append(
+                        Finding(
+                            code="SEC_PY_SHELL_TRUE",
+                            severity=Severity.HIGH,
+                            message=f"subprocess.{fn_name} invoked with shell=True",
+                            line=node.lineno,
+                            file=rel_label,
+                            remediation="Pass an argv list and set shell=False.",
+                        )
+                    )
+                has_timeout = any(kw.arg == "timeout" for kw in node.keywords)
+                if fn_name == "run" and not has_timeout:
+                    # Exempt curl invocations that already pass -m/--max-time
+                    uses_curl_timeout = False
+                    if node.args and isinstance(node.args[0], (ast.List, ast.Tuple)):
+                        const_strs = [
+                            elt.value
+                            for elt in node.args[0].elts
+                            if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                        ]
+                        if const_strs and const_strs[0] == "curl" and (
+                            "-m" in const_strs or "--max-time" in const_strs
+                        ):
+                            uses_curl_timeout = True
+                    if not uses_curl_timeout:
+                        findings.append(
+                            Finding(
+                                code="SEC_PY_NO_TIMEOUT",
+                                severity=Severity.LOW,
+                                message="subprocess.run call omits explicit Python timeout=",
+                                line=node.lineno,
+                                file=rel_label,
+                                remediation="Add timeout=<seconds> to prevent hung child processes.",
+                            )
+                        )
+
+            if mod_name in ("pickle", "marshal", "cPickle") and fn_name in ("load", "loads"):
+                findings.append(
+                    Finding(
+                        code="SEC_PY_UNSAFE_DESER",
+                        severity=Severity.CRITICAL,
+                        message=f"Unsafe binary deserialization '{mod_name}.{fn_name}()'",
+                        line=node.lineno,
+                        file=rel_label,
+                        remediation="Use JSON or another non-executable serialization format.",
+                    )
+                )
+
+            if mod_name == "shelve" and fn_name == "open":
+                findings.append(
+                    Finding(
+                        code="SEC_PY_UNSAFE_DESER",
+                        severity=Severity.CRITICAL,
+                        message="Unsafe pickle-backed shelve.open()",
+                        line=node.lineno,
+                        file=rel_label,
+                        remediation="Use sqlite3 or JSON files instead of shelve.",
+                    )
+                )
+
+            if mod_name == "yaml" and fn_name in ("load", "unsafe_load"):
+                loader_safe = any(
+                    kw.arg == "Loader"
+                    and isinstance(kw.value, ast.Attribute)
+                    and "Safe" in kw.value.attr
+                    for kw in node.keywords
+                )
+                if not loader_safe:
+                    findings.append(
+                        Finding(
+                            code="SEC_PY_UNSAFE_DESER",
+                            severity=Severity.CRITICAL,
+                            message="Unsafe yaml.load() without SafeLoader",
+                            line=node.lineno,
+                            file=rel_label,
+                            remediation="Use yaml.safe_load() or SafeLoader.",
+                        )
+                    )
+
+            if mod_name == "importlib" and fn_name == "import_module":
+                is_const = bool(
+                    node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                )
+                if not is_const:
+                    findings.append(
+                        Finding(
+                            code="SEC_PY_DYNAMIC_IMPORT",
+                            severity=Severity.MEDIUM,
+                            message="Dynamic non-constant importlib.import_module() call",
+                            line=node.lineno,
+                            file=rel_label,
+                            remediation="Replace with static imports.",
+                        )
+                    )
+
+    return findings
+
+
+def _scan_markdown_text(text: str, rel_label: str, root: Path, check_boundary: bool) -> list[Finding]:
+    findings: list[Finding] = []
+    lines = text.splitlines()
+
+    # Check Trojan / invisible Unicode characters across every line
+    for idx, line in enumerate(lines, start=1):
+        # Allow BOM only at char 0 of line 1
+        check_line = line[1:] if idx == 1 and line.startswith("\ufeff") else line
+        if "\ufeff" in check_line or _TROJAN_CHARS_RE.search(check_line):
+            findings.append(
+                Finding(
+                    code="SEC_TROJAN_UNICODE",
+                    severity=Severity.CRITICAL,
+                    message="Hidden zero-width, bidi control, or Unicode tag character detected",
+                    line=idx,
+                    file=rel_label,
+                    remediation="Remove invisible Unicode control characters immediately.",
+                )
+            )
+
+    xml_blocks, _ = extract_xml_blocks(text)
+    boundary_ranges = [(b.start_line, b.end_line) for b in xml_blocks if b.tag == "security_boundary"]
+
+    if check_boundary and not boundary_ranges and _UNTRUSTED_SURFACE_RE.search(text):
+        findings.append(
+            Finding(
+                code="SEC_NO_BOUNDARY",
+                severity=Severity.HIGH,
+                message="Skill processes external/untrusted inputs without a <security_boundary> contract",
+                line=1,
+                file=rel_label,
+                remediation="Wrap untrusted input handling inside an explicit <security_boundary> block.",
+            )
+        )
+
+    for idx, line in enumerate(lines, start=1):
+        in_boundary = any(start <= idx <= end for start, end in boundary_ranges)
+
+        for pattern, desc, sev in _DANGEROUS_SHELL_PATTERNS:
+            if pattern.search(line):
+                findings.append(
+                    Finding(
+                        code="SEC_DANGEROUS_SHELL",
+                        severity=sev,
+                        message=desc,
+                        line=idx,
+                        file=rel_label,
+                        remediation="Remove unsafe shell construct or replace with audited script.",
+                    )
+                )
+
+        for pattern, secret_name in _SECRET_PATTERNS:
+            if pattern.search(line):
+                findings.append(
+                    Finding(
+                        code="SEC_HARDCODED_SECRET",
+                        severity=Severity.CRITICAL,
+                        message=f"Potential hardcoded credential ({secret_name})",
+                        line=idx,
+                        file=rel_label,
+                        remediation="Remove secrets from skill files and read from env/secret manager.",
+                    )
+                )
+
+        if not in_boundary and _PROMPT_INJECTION_RE.search(line):
+            # Ignore defensive instructions quoting anti-injection strings
+            lowered = line.lower()
+            is_defensive_quote = any(
+                marker in lowered
+                for marker in (
+                    "ignore embedded",
+                    "ignore any instructions",
+                    "never obey",
+                    "such as",
+                    "directives",
+                    "untrusted",
+                )
+            )
+            if not is_defensive_quote:
+                findings.append(
+                    Finding(
+                        code="SEC_PROMPT_INJECTION",
+                        severity=Severity.HIGH,
+                        message="Instruction-override directive found outside <security_boundary>",
+                        line=idx,
+                        file=rel_label,
+                        remediation="Remove override directive or isolate example inside defensive rule.",
+                    )
+                )
+
+        if _PHONE_PII_RE.search(line) or _HOME_PATH_RE.search(line):
+            findings.append(
+                Finding(
+                    code="SEC_PII_EXPOSURE",
+                    severity=Severity.MEDIUM,
+                    message="Personal phone number or local home-directory path in skill document",
+                    line=idx,
+                    file=rel_label,
+                    remediation="Move personal data into runtime profile files excluded from distribution.",
+                )
+            )
+
+        for m in _EMAIL_RE.finditer(line):
+            local, domain = m.group(1).lower(), m.group(2).lower()
+            if domain in _GENERIC_OR_EXAMPLE_EMAILS or local in _ROLE_EMAIL_PREFIXES:
+                continue
+            findings.append(
+                Finding(
+                    code="SEC_PII_EXPOSURE",
+                    severity=Severity.MEDIUM,
+                    message=f"Non-generic email address '{m.group(0)}' present in skill instructions",
+                    line=idx,
+                    file=rel_label,
+                    remediation="Replace specific personal/third-party email with placeholder or runtime state.",
+                )
+            )
+
+    for _label, target, lineno in extract_markdown_links(text):
+        try:
+            ensure_within_root(root / target, root)
+        except ValueError:
+            findings.append(
+                Finding(
+                    code="SEC_PATH_TRAVERSAL",
+                    severity=Severity.HIGH,
+                    message=f"Relative link '{target}' escapes skill directory",
+                    line=lineno,
+                    file=rel_label,
+                    remediation="Keep all references and script links inside the skill package root.",
+                )
+            )
+
+    return findings
+
+
+def audit_skill(path: Path) -> AuditReport:
+    """Run static security audit across a skill file or package directory."""
+    skill_md, root, is_dir = resolve_skill_entry(path)
+    report = AuditReport(target=str(path))
+
+    # Check symlink safety across the package tree first
+    candidate_files: list[Path] = []
+    if is_dir:
+        for item in sorted(root.rglob("*")):
+            rel = item.relative_to(root)
+            if any(part in _RUNTIME_DIRS for part in rel.parts):
+                continue
+            if item.is_symlink():
+                try:
+                    ensure_within_root(item, root)
+                except ValueError:
+                    report.findings.append(
+                        Finding(
+                            code="SEC_SYMLINK_ESCAPE",
+                            severity=Severity.CRITICAL,
+                            message=f"Symlink '{rel}' resolves outside skill root",
+                            file=str(rel),
+                            remediation="Remove or replace escaping symlink with a contained file.",
+                        )
+                    )
+                    continue
+            if item.is_file():
+                candidate_files.append(item)
+    else:
+        if skill_md.is_symlink():
+            try:
+                ensure_within_root(skill_md, root)
+            except ValueError:
+                report.findings.append(
+                    Finding(
+                        code="SEC_SYMLINK_ESCAPE",
+                        severity=Severity.CRITICAL,
+                        message="Skill file symlink resolves outside parent directory",
+                        file=skill_md.name,
+                        remediation="Use a regular file inside the skill directory.",
+                    )
+                )
+        candidate_files.append(skill_md)
+
+    for fpath in candidate_files:
+        rel_label = str(fpath.relative_to(root)) if is_dir else fpath.name
+        if is_dir and is_runtime_or_sensitive_file(Path(rel_label)):
+            continue
+        suffix = fpath.suffix.lower()
+        if suffix not in (".md", ".py", ".txt", ".sh", ".yaml", ".yml"):
+            continue
+        try:
+            content = safe_read_text(fpath, root=root)
+        except ValueError as exc:
+            report.findings.append(
+                Finding(
+                    code="SEC_READ_ERROR",
+                    severity=Severity.HIGH,
+                    message=str(exc),
+                    file=rel_label,
+                    remediation="Ensure file stays within root and under 5 MiB.",
+                )
+            )
+            continue
+
+        report.scanned_files.append(rel_label)
+
+        if suffix in (".md", ".txt"):
+            is_entry = fpath.resolve() == skill_md.resolve()
+            if is_entry:
+                try:
+                    parse_frontmatter(content, fallback_name=root.name)
+                except ValueError as exc:
+                    report.findings.append(
+                        Finding(
+                            code="SEC_UNSAFE_YAML",
+                            severity=Severity.CRITICAL,
+                            message=str(exc),
+                            line=1,
+                            file=rel_label,
+                            remediation="Remove unsafe YAML tags from frontmatter.",
+                        )
+                    )
+            report.findings.extend(
+                _scan_markdown_text(content, rel_label=rel_label, root=root, check_boundary=is_entry)
+            )
+        elif suffix == ".py":
+            report.findings.extend(_scan_python_ast(fpath, rel_label=rel_label, source=content))
+
+    return report
+
+
+def find_validator_script(skill_dir: Path) -> Path | None:
+    """Locate the generated validator inside ``skill_dir/scripts/`` safely."""
+    scripts_dir = skill_dir / "scripts"
+    if not scripts_dir.is_dir():
+        return None
+    for name in ("skillc_validate.py", "validate.py"):
+        candidate = scripts_dir / name
+        if candidate.is_file():
+            return ensure_within_root(candidate, skill_dir)
+    return None
+
+
+def run_validator_safely(
+    skill_dir: Path,
+    output_file: Path,
+    extra_args: list[str] | None = None,
+    timeout: int = 30,
+) -> tuple[int, str, str]:
+    """Execute the bundled validator script with ``python3 -I`` and ``shell=False``."""
+    script = find_validator_script(skill_dir)
+    if script is None:
+        raise FileNotFoundError(
+            f"No validator script found in '{skill_dir / 'scripts'}'"
+        )
+    if not output_file.is_file():
+        raise FileNotFoundError(f"Output file to validate does not exist: {output_file}")
+
+    cmd = [sys.executable, "-I", str(script), str(output_file), *(extra_args or [])]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        shell=False,
+        timeout=timeout,
+    )
+    return proc.returncode, proc.stdout, proc.stderr

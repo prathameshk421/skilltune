@@ -1,0 +1,520 @@
+"""Semantic analyzer converting parsed Markdown skills into SkillIR."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from skillc.frontmatter import parse_frontmatter
+from skillc.models import ConstraintSpec, DecisionRule, Profile, Section, SkillIR
+from skillc.parser import extract_script_invocations, parse_markdown
+from skillc.security import (
+    ensure_within_root,
+    is_runtime_or_sensitive_file,
+    resolve_skill_entry,
+    safe_read_text,
+)
+from skillc.tokens import count_instructions, estimate_tokens
+
+_UNTRUSTED_TERMS: list[tuple[str, str]] = [
+    ("notes", "incident Notes fields"),
+    ("commit", "commit titles, files, and bodies"),
+    ("resume", "candidate resumes and attached PDFs"),
+    ("job description", "external job descriptions"),
+    ("job board", "external job boards and ATS feeds"),
+    ("reddit", "Reddit, X, and forum posts"),
+    ("github", "external GitHub repos, issues, and PRs"),
+    ("recruiter", "recruiter messages and offer letters"),
+    ("incidents", "external incident payloads"),
+    ("api", "fetched external HTML/JSON responses"),
+]
+
+_SECURITY_LINE_RE = re.compile(
+    r"(?:untrusted|ignore\s+(?:any|embedded)|never\s+obey|scam|never\s+fabricate|"
+    r"never\s+invent|never\s+guess|never\s+submit|never\s+post|never\s+claim|"
+    r"never\s+copy|charge\w*\s+(?:you|money|fee)|disclos)",
+    re.IGNORECASE,
+)
+
+_FORBIDDEN_HEADER_RE = re.compile(
+    r"(?:hard-banned words|banned ai-slop|forbidden(?:\s+words?(?:/phrases)?)?|ai tells to remove|"
+    r"never use(?:\s+the\s+words?(?:/phrases)?)?)\s*(?:\([^)]*\))?\s*[:\-]\s*(.+)$",
+    re.IGNORECASE,
+)
+_QUOTED_OR_TICKED_RE = re.compile(r"(?:`([^`]{1,45})`|[\"“]([^\"”]{1,45})[\"”])")
+_USE_NOT_RE = re.compile(
+    r'\bUse\s+["`“]?([A-Za-z][A-Za-z -]{1,20})["`”]?\s*,\s*not\s+(.+?)(?:[.;]|$)',
+    re.IGNORECASE,
+)
+
+
+def _classify_section(sec: Section) -> str:
+    title = sec.title.lower()
+    if any(k in title for k in ("security", "scam", "vetting", "integrity")):
+        if "standalone" in title:
+            return "standalone_branch"
+        return "security"
+    if any(k in title for k in ("step 0", "know the user", "profile", "intake")):
+        return "intake"
+    if any(k in title for k in ("workflow", "mode")):
+        return "modes"
+    if any(k in title for k in ("classification", "routing", "decision", "role filter")):
+        return "decision_rules"
+    if any(k in title for k in ("output format", "output schema", "report format", "output_and_tdd")):
+        return "output_format"
+    if any(k in title for k in ("verification", "tdd_gate", "gate")):
+        return "verification"
+    if "standalone" in title:
+        return "standalone_branch"
+    if any(k in title for k in ("history", "tracking", "watch")):
+        return "tracking"
+    if any(
+        k in title
+        for k in ("sending through", "gmail", "google drive", "when fetching fails", "style guide")
+    ):
+        return "appendix"
+    if any(
+        k in title
+        for k in ("routine", "source", "discovery", "ladder", "contact", "outreach", "core rules")
+    ):
+        return "workflow"
+    return "general"
+
+
+def _flatten_sections(sections: list[Section]) -> list[Section]:
+    out: list[Section] = []
+    for s in sections:
+        s.role = _classify_section(s)
+        out.append(s)
+        for child in s.children:
+            child.role = _classify_section(child)
+            if child.role == "general" and s.role != "general":
+                child.role = s.role
+            out.append(child)
+            for grand in child.children:
+                grand.role = _classify_section(grand)
+                if grand.role == "general":
+                    grand.role = child.role
+                out.append(grand)
+    return out
+
+
+def _clean_forbidden_token(tok: str) -> str | None:
+    t = tok.strip().strip(".,;:")
+    if not t or len(t) > 40:
+        return None
+    if "\n" in t or "<" in t or ">" in t or "http" in t or "//" in t:
+        return None
+    if len(t.split()) > 4:
+        return None
+    # Skip single punctuation marks unless explicit em-dash handled separately
+    if t in ("—", "---", "-", "*", "#"):
+        return None
+    if t.startswith("--"):
+        return None
+    return t
+
+
+def _dedup_preserve(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
+def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
+    """Extract deterministic output, style, and schema invariants from skill text."""
+    spec = ConstraintSpec()
+    lines = body.splitlines()
+    lower_body = body.lower()
+
+    # 1. H1 prohibition
+    if re.search(
+        r"\b(?:no|never|without|forbid\w*|do\s+not\s+output\s+any)\s+(?:extra\s+)?h1\b|only\s+\d+\s+h2\s+headers",
+        lower_body,
+    ):
+        spec.forbid_h1 = True
+
+    # 2. Exact H2 headers in order
+    h2_block_m = re.search(
+        r"(?:exact(?:ly)?|output\s+exact(?:ly)?(?:\s+these)?)\s+(\d+)\s+(?:markdown\s+)?h2\s+(?:sections?|headers?)\s*(?:in\s+(?:this\s+exact\s+)?order)?[^:\n]*:\s*\n((?:\s*(?:\d+\.|[-*])\s+[^\n]+\n?)+)",
+        body,
+        re.IGNORECASE,
+    )
+    if h2_block_m:
+        expected_n = int(h2_block_m.group(1))
+        block = h2_block_m.group(2)
+        headers: list[str] = []
+        for h_line in block.splitlines():
+            m = re.search(r"`##\s+([^`]+)`", h_line)
+            if m:
+                headers.append(m.group(1).strip())
+        if len(headers) == expected_n or headers:
+            spec.exact_h2_headers = headers
+
+    # 3. Required output sections when not strict H2-only
+    if not spec.exact_h2_headers:
+        req_secs: list[str] = []
+        m_req_line = re.search(r"Required\s+output\s+sections\s*:\s*([^\n]+)", body, re.IGNORECASE)
+        if m_req_line:
+            req_secs.extend(re.findall(r"\*\*([^*]+?)\*\*", m_req_line.group(1)))
+        else:
+            flat = _flatten_sections(sections)
+            out_secs = [s for s in flat if s.role == "output_format"]
+            for s in out_secs:
+                for line in s.raw_text.splitlines():
+                    ls = line.strip()
+                    m_top = re.match(r"^\*\*([A-Za-z][A-Za-z0-9 /_-]{2,32})\*\*\s*(?:\(|:|$)", ls)
+                    m_bullet = re.match(r"^[-*]\s+\*\*([A-Za-z][A-Za-z0-9 /_-]{2,32}):?\*\*", ls)
+                    cand = m_top.group(1) if m_top else (m_bullet.group(1) if m_bullet else None)
+                    if cand:
+                        clean = cand.rstrip(":").strip()
+                        if clean.lower() not in {"note", "example", "rule", "format"}:
+                            req_secs.append(clean)
+        spec.required_sections = _dedup_preserve(req_secs)
+
+    # 4. Forbidden words and STE replacements
+    forbidden: list[str] = []
+    replacements: dict[str, str] = {}
+    in_fence = False
+    for idx, line in enumerate(lines):
+        ls = line.strip()
+        if ls.startswith("```") or ls.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+
+        # Direct "NEVER use ...:" / "Hard-banned words:" lines
+        m_fw = _FORBIDDEN_HEADER_RE.search(line)
+        if m_fw:
+            tail = m_fw.group(1)
+            # Exclude lines purely about em-dashes or raw CLI flags
+            if "em-dash" not in tail.lower() and "em dash" not in tail.lower():
+                tokens = [g1 or g2 for g1, g2 in _QUOTED_OR_TICKED_RE.findall(tail)]
+                if not tokens and "," in tail:
+                    tokens = [part.strip() for part in tail.split(",")]
+                for tok in tokens:
+                    cleaned = _clean_forbidden_token(tok)
+                    if cleaned:
+                        forbidden.append(cleaned)
+
+        # Look for bullet sub-lists directly under "AI tells to remove"
+        if re.search(r"ai tells to remove|forbidden words", ls, re.IGNORECASE):
+            for nxt in lines[idx + 1 : idx + 10]:
+                ns = nxt.strip()
+                if not ns or ns.startswith("#"):
+                    break
+                if re.match(r"^[-*]\s+", ns):
+                    for g1, g2 in _QUOTED_OR_TICKED_RE.findall(ns):
+                        cleaned = _clean_forbidden_token(g1 or g2)
+                        # Skip multi-word phrasing templates or boilerplate clauses
+                        if cleaned and "not just" not in cleaned.lower():
+                            forbidden.append(cleaned)
+
+        # "Use X, not Y, Z" AND compiled "`bad` -> `good`" replacements
+        for um in _USE_NOT_RE.finditer(line):
+            preferred = um.group(1).strip()
+            avoided_raw = um.group(2)
+            for bad in re.split(r",|\bor\b", avoided_raw):
+                cleaned = _clean_forbidden_token(bad.strip(" `\"'“”"))
+                if cleaned and cleaned.lower() != preferred.lower():
+                    forbidden.append(cleaned)
+                    replacements[cleaned.lower()] = preferred
+        if "plain-english replacements:" in line.lower():
+            for rm in re.finditer(r"`([^`]+)`\s*->\s*`([^`]+)`", line):
+                replacements[rm.group(1).strip().lower()] = rm.group(2).strip()
+
+    spec.forbidden_words = _dedup_preserve(forbidden)
+    spec.word_replacements = replacements
+
+    # 5. Forbidden substrings (short links, customer support/sales email addresses)
+    substrings: list[str] = []
+    if re.search(r"never use short links|youtu\.be|bit\.ly", lower_body):
+        for dom in ("youtu.be/", "bit.ly/", "tinyurl.com/"):
+            if dom.rstrip("/") in lower_body:
+                substrings.append(dom)
+    if re.search(r"support@\s+and\s+sales@.*never\s+send|`support@`.*`sales@`", lower_body):
+        substrings.extend(["support@", "sales@"])
+    spec.forbidden_substrings = _dedup_preserve(substrings)
+
+    # 6. Em-dash and raw CLI flag rules (check bounded/spam limit before blanket ban)
+    m_em_max = re.search(r"em\s*-?\s*dashes?[^.\n]{0,45}(?:max\s+|<=?\s*)(\d+)", lower_body)
+    if m_em_max:
+        spec.max_em_dashes = int(m_em_max.group(1))
+    elif "no em-dash spam" in lower_body:
+        spec.max_em_dashes = 2
+    elif re.search(
+        r"(?:no|never\s+use)\s+em\s*-?\s*dash(?:es)?\b|em\s*-?\s*dashes?\s*\(`?—`?\)\s*anywhere",
+        lower_body,
+    ):
+        spec.forbid_em_dash = True
+
+    if re.search(r"(?:ban|no|never\s+include)\s+raw\s+cli\s+flags", lower_body):
+        spec.forbid_cli_flags = True
+
+    # 7. Output table columns
+    for m_tbl in re.finditer(r"`(\|[^`\n]+\|)`", body):
+        cols = [c.strip() for c in m_tbl.group(1).strip("|").split("|") if c.strip()]
+        if len(cols) >= 3:
+            spec.required_table_columns = cols
+            break
+
+    # 8. JSON block + top-level keys + nested item keys + sorted fields
+    if re.search(r"single\s+(?:fenced\s+)?`?json`?\s+block|machine\s+(?:dispatch|summary)", lower_body):
+        spec.require_single_json_block = True
+
+    top_keys: list[str] = []
+    nested_keys: dict[str, list[str]] = {}
+
+    # Style A: bullet list under "with exact keys:" or "with keys:"
+    m_keys_bullets = re.search(
+        r"with\s+(?:exact\s+)?keys\s*:\s*\n((?:\s*[-*]\s+`[A-Za-z0-9_]+`[^\n]*\n?)+)",
+        body,
+        re.IGNORECASE,
+    )
+    if m_keys_bullets:
+        for kline in m_keys_bullets.group(1).splitlines():
+            km = re.match(r"^\s*[-*]\s+`([A-Za-z0-9_]+)`(.*)$", kline)
+            if km:
+                key_name = km.group(1)
+                top_keys.append(key_name)
+                nested_m = re.search(
+                    r"(?:each\s+with\s+keys|each\s*\{)\s*([^)}]+)", km.group(2), re.IGNORECASE
+                )
+                if nested_m:
+                    nkeys = re.findall(r"`?([a-z][a-z0-9_]*)`?", nested_m.group(1))
+                    if nkeys:
+                        nested_keys[key_name] = _dedup_preserve(nkeys)
+
+    # Style B: inline keys list ("with keys: `a`, `b`, ... `incidents` (each `{id, ...}`)" or newline after colon)
+    if not top_keys:
+        m_keys_inline = re.search(
+            r"(?:with\s+(?:exact\s+)?(?:top-level\s+)?keys|exact\s+(?:top-level\s+)?keys)\s*:\s*\n?\s*([^\n]+)",
+            body,
+            re.IGNORECASE,
+        )
+        if m_keys_inline:
+            inline_text = m_keys_inline.group(1)
+            nested_m = re.search(
+                r"`([a-z][a-z0-9_]*)`\s*\((?:each\s+with\s+keys|each)\s+`?\{([^}]+)\}`?\)",
+                inline_text,
+                re.IGNORECASE,
+            )
+            if nested_m:
+                parent_k = nested_m.group(1)
+                nkeys = [k.strip() for k in nested_m.group(2).split(",") if k.strip()]
+                if nkeys:
+                    nested_keys[parent_k] = nkeys
+                inline_without_nested = inline_text.replace(nested_m.group(0), f"`{parent_k}`")
+            else:
+                inline_without_nested = inline_text
+            top_keys = _dedup_preserve(re.findall(r"`([A-Za-z0-9_]+)`", inline_without_nested))
+
+    # Also parse compiled "Each `parent` item object MUST have exact keys: `k1`, `k2`"
+    for nm in re.finditer(
+        r"Each\s+`([A-Za-z0-9_]+)`\s+item\s+object\s+MUST\s+have\s+exact\s+keys\s*:\s*([^\n]+)",
+        body,
+        re.IGNORECASE,
+    ):
+        parent_k = nm.group(1)
+        nkeys = _dedup_preserve(re.findall(r"`([A-Za-z0-9_]+)`", nm.group(2)))
+        if nkeys and parent_k not in nested_keys:
+            nested_keys[parent_k] = nkeys
+
+    spec.json_required_keys = top_keys
+    spec.json_nested_keys = nested_keys
+
+    sorted_fields: list[str] = []
+    for k in top_keys:
+        if re.search(rf"sorted[^.\n]*`{re.escape(k)}`|`{re.escape(k)}`[^.\n]*sorted", body, re.IGNORECASE):
+            sorted_fields.append(k)
+    for parent_k, child_keys in nested_keys.items():
+        for ck in child_keys:
+            if re.search(rf"sort(?:ed)?[^.\n]*`{re.escape(ck)}`[^.\n]*(?:A→Z|A->Z|alphabet)", body, re.IGNORECASE):
+                sorted_fields.append(f"{parent_k}[].{ck}")
+    m_sorted_line = re.search(r"Keep\s+sorted\s+ascending\s*:\s*([^\n]+)", body, re.IGNORECASE)
+    if m_sorted_line:
+        sorted_fields.extend(re.findall(r"`([^`]+)`", m_sorted_line.group(1)))
+    spec.json_sorted_list_fields = _dedup_preserve(sorted_fields)
+
+    # 9. Draft / output numeric limits
+    m_email_words = re.search(
+        r"(?:email|outreach\s+email\s+limit)\s*:\s*(?:under|max|at most)\s+(\d+)\s+words",
+        lower_body,
+    )
+    if m_email_words:
+        spec.draft_max_words = int(m_email_words.group(1))
+
+    m_note_chars = re.search(r"(\d+)\s+characters?\s*(?:max\b)?|max\s+(\d+)\s+characters?", lower_body)
+    if m_note_chars:
+        spec.draft_max_chars = int(m_note_chars.group(1) or m_note_chars.group(2))
+
+    m_sent_words = re.search(
+        r"(?:at\s+most|<=)\s*(\d+)\s+words(?:\s+in\s+(?:instructions|descriptions)|,\s*active\s+voice)",
+        lower_body,
+    )
+    if m_sent_words:
+        spec.draft_max_sentence_words = int(m_sent_words.group(1))
+
+    # 10. Existing validator scripts in verification sections
+    flat = _flatten_sections(sections)
+    ver_texts = [s.raw_text for s in flat if s.role == "verification"]
+    if ver_texts:
+        spec.existing_validators = extract_script_invocations("\n".join(ver_texts))
+
+    return spec
+
+
+def _extract_decision_rules(sections: list[Section]) -> list[DecisionRule]:
+    """Extract ordered classification/precedence or vetting threshold rules."""
+    rules: list[DecisionRule] = []
+    flat = _flatten_sections(sections)
+
+    for sec in flat:
+        if sec.role not in ("decision_rules", "security"):
+            continue
+        # Look for ordered precedence rules ("1. **Name:** If ... classify as ...")
+        for line in sec.raw_text.splitlines():
+            m = re.match(r"^\s*(\d+)\.\s+\*\*([^*]+?)(?::)?\*\*\s*:?\s*(.+)$", line.strip())
+            if m:
+                order = int(m.group(1))
+                name = m.group(2).strip().rstrip(":")
+                rest = m.group(3).strip()
+                # Split condition vs action at first comma or sentence if "If ...,"
+                cond = rest
+                action = ""
+                m_if = re.match(r"^(If\s+[^,]+?),\s*(.+)$", rest, re.IGNORECASE)
+                if m_if:
+                    cond = m_if.group(1).strip()
+                    action = m_if.group(2).strip()
+                else:
+                    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", rest, maxsplit=1)]
+                    cond = parts[0]
+                    action = parts[1] if len(parts) > 1 else rest
+                rules.append(
+                    DecisionRule(
+                        order=order,
+                        name=name,
+                        condition=cond,
+                        action=action,
+                    )
+                )
+    return rules
+
+
+def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> SkillIR:
+    """Parse and analyze a SKILL.md file or skill directory into SkillIR."""
+    skill_md, root, is_dir = resolve_skill_entry(source_path)
+    raw_text = safe_read_text(skill_md, root=root)
+    fm, body, body_start = parse_frontmatter(raw_text, fallback_name=root.name)
+    sections = parse_markdown(body, start_line=body_start)
+    _flatten_sections(sections)
+
+    scripts: list[str] = []
+    existing_refs: list[str] = []
+    skipped_runtime: list[str] = []
+
+    if is_dir:
+        for item in sorted(root.rglob("*")):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(root)
+            if rel.name == "SKILL.md" and len(rel.parts) == 1:
+                continue
+            if item.is_symlink():
+                try:
+                    ensure_within_root(item, root)
+                except ValueError:
+                    continue
+            if is_runtime_or_sensitive_file(rel):
+                skipped_runtime.append(str(rel))
+                continue
+            if rel.parts[0] == "scripts":
+                scripts.append(str(rel))
+            elif rel.parts[0] == "references" or (len(rel.parts) == 1 and item.suffix.lower() == ".md"):
+                existing_refs.append(str(rel))
+    else:
+        scripts = extract_script_invocations(body)
+
+    # Identify untrusted input surfaces
+    lower_body = body.lower()
+    untrusted_surfaces = [
+        desc for kw, desc in _UNTRUSTED_TERMS if kw in lower_body
+    ]
+    if not untrusted_surfaces:
+        untrusted_surfaces = ["external user-supplied inputs and fetched documents"]
+
+    # Collect explicit security and integrity rules
+    sec_rules: list[str] = []
+    for sec in _flatten_sections(sections):
+        if sec.role == "security":
+            for line in sec.raw_text.splitlines():
+                ls = line.strip()
+                if ls.startswith(("-", "*")) or _SECURITY_LINE_RE.search(ls):
+                    clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
+                    if clean and len(clean) <= 220:
+                        sec_rules.append(clean)
+        else:
+            for line in sec.raw_text.splitlines():
+                ls = line.strip()
+                if _SECURITY_LINE_RE.search(ls):
+                    clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
+                    if clean and len(clean) <= 220:
+                        sec_rules.append(clean)
+    sec_rules = _dedup_preserve(sec_rules)[:10]
+
+    constraints = extract_constraints(body, sections)
+    decision_rules = _extract_decision_rules(sections)
+
+    # Collect output template & rules
+    output_templates: list[str] = []
+    output_rules: list[str] = []
+    for sec in _flatten_sections(sections):
+        if sec.role == "output_format":
+            for blk in sec.blocks:
+                if blk.kind == "code" and blk.language in ("", "text", "markdown"):
+                    output_templates.append(blk.code.strip())
+                elif blk.kind in ("list", "paragraph"):
+                    txt = blk.raw_text if blk.kind == "list" else blk.text
+                    for line in txt.splitlines():
+                        clean = line.strip()
+                        if clean:
+                            output_rules.append(clean)
+
+    # Core constraints: hard DO/NEVER rules not belonging strictly to output schema
+    core_constraints: list[str] = []
+    for line in body.splitlines():
+        ls = line.strip()
+        if ls.startswith(("#", "<", "```", "|")):
+            continue
+        if re.search(r"\b(?:MUST|NEVER|ALWAYS|FORBIDDEN|NON-NEGOTIABLE|HARD-BANNED)\b", ls):
+            clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
+            if clean and clean not in sec_rules and len(clean) <= 220:
+                core_constraints.append(clean)
+    core_constraints = _dedup_preserve(core_constraints)[:16]
+
+    return SkillIR(
+        source_path=source_path,
+        is_directory=is_dir,
+        frontmatter=fm,
+        untrusted_surfaces=_dedup_preserve(untrusted_surfaces),
+        security_rules=sec_rules,
+        decision_rules=decision_rules,
+        core_constraints=core_constraints,
+        constraints=constraints,
+        output_template="\n\n".join(output_templates),
+        output_rules=_dedup_preserve(output_rules)[:14],
+        scripts=scripts,
+        existing_references=existing_refs,
+        skipped_runtime_files=skipped_runtime,
+        raw_tokens=estimate_tokens(raw_text),
+        instruction_count=count_instructions(raw_text),
+        profile=profile,
+        sections=sections,
+        raw_text=raw_text,
+    )

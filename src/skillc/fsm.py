@@ -1,0 +1,533 @@
+"""Mermaid workflow FSM synthesizer and static validator."""
+
+from __future__ import annotations
+
+import re
+
+from skillc.models import (
+    DecisionRule,
+    Finding,
+    FSMEdge,
+    FSMGraph,
+    FSMNode,
+    Section,
+    Severity,
+)
+
+_MERMAID_HEADER_RE = re.compile(r"^\s*(?:flowchart|graph)\s+(TD|TB|LR|RL|BT)\b")
+_EDGE_LINE_RE = re.compile(
+    r"^\s*([A-Za-z][A-Za-z0-9_]*)(?:\s*(?:\[\"[^\"]*\"\]|\{\"[^\"]*\"\}|\[[^\]]*\]|\{[^}]*\}))?\s*"
+    r"[-=.]+>\s*(?:\|[^|\n]+\|\s*)?"
+    r"([A-Za-z][A-Za-z0-9_]*)(?:\s*(?:\[\"[^\"]*\"\]|\{\"[^\"]*\"\}|\[[^\]]*\]|\{[^}]*\}))?\s*$"
+)
+_NODE_ONLY_RE = re.compile(
+    r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*(?:\[\"[^\"]*\"\]|\{\"[^\"]*\"\}|\[[^\]]*\]|\{[^}]*\})\s*$"
+)
+
+
+def sanitize_mermaid_label(text: str, max_len: int = 44) -> str:
+    """Clean a node or edge label so Mermaid flowchart syntax never breaks."""
+    cleaned = re.sub(r"\s+", " ", text or "").strip()
+    # Replace characters that break Mermaid delimiters or quotes
+    cleaned = (
+        cleaned.replace('"', "'")
+        .replace("[", "(")
+        .replace("]", ")")
+        .replace("{", "(")
+        .replace("}", ")")
+        .replace("|", "/")
+        .replace("<", "")
+        .replace(">", "")
+        .replace("`", "")
+    )
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 3].rstrip() + "..."
+    return cleaned or "Step"
+
+
+def _compact_bullets(sec: Section, limit: int = 5) -> list[str]:
+    bullets: list[str] = []
+    # Prefer direct bullet/numbered items and explicit script invocations
+    lines = sec.raw_text.splitlines()
+    in_fence = False
+    for line in lines:
+        ls = line.strip()
+        if ls.startswith("```") or ls.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence or not ls:
+            continue
+        if ls.startswith("|"):
+            continue
+        m_item = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", ls)
+        if m_item:
+            bullets.append(m_item.group(1).strip())
+        elif not bullets and not ls.startswith("#") and not ls.startswith("<"):
+            bullets.append(ls)
+        if len(bullets) >= limit:
+            break
+    if not bullets and sec.children:
+        for child in sec.children[:limit]:
+            bullets.append(f"{child.title}: follow section rules.")
+    return bullets
+
+
+def _is_mode_section(sec: Section) -> bool:
+    t = sec.title.lower()
+    return t.startswith("mode ") or t in ("workflows", "modes")
+
+
+def synthesize_fsm(
+    sections: list[Section],
+    decision_rules: list[DecisionRule],
+    has_verification_gate: bool = True,
+) -> FSMGraph:
+    """Synthesize a clean Mermaid workflow FSM tailored to the skill archetype."""
+    nodes: list[FSMNode] = []
+    edges: list[FSMEdge] = []
+
+    # Unwrap single H1 document wrapper if present so H2 sections drive FSM structure
+    effective_sections = list(sections)
+    if (
+        len(effective_sections) == 1
+        and effective_sections[0].level == 1
+        and effective_sections[0].children
+    ):
+        effective_sections = effective_sections[0].children
+    elif (
+        len(effective_sections) >= 2
+        and effective_sections[0].title == "Preamble"
+        and effective_sections[1].level == 1
+        and effective_sections[1].children
+    ):
+        effective_sections = effective_sections[1].children
+
+    # Archetype 1: Precedence decision tree (only when top-level skill has explicit numbered
+    # classification/precedence cascade and no larger multi-phase routine)
+    has_routine = any(
+        s.role in ("workflow", "intake", "modes")
+        for s in effective_sections
+    )
+    if len(decision_rules) >= 3 and not has_routine:
+        nodes.append(
+            FSMNode(
+                id="START",
+                label="Load Input Batch",
+                kind="start",
+                state_bullets=["Parse input payload and metadata cleanly as untrusted data."],
+                source_section="input",
+            )
+        )
+        prev_decision = "START"
+        action_ids: list[str] = []
+
+        for idx, rule in enumerate(decision_rules, start=1):
+            dec_id = f"D{idx}"
+            act_id = f"R{idx}"
+            nodes.append(
+                FSMNode(
+                    id=dec_id,
+                    label=sanitize_mermaid_label(rule.condition.rstrip("?") + "?", max_len=40),
+                    kind="decision",
+                    state_bullets=[],
+                    source_section=rule.name,
+                )
+            )
+            nodes.append(
+                FSMNode(
+                    id=act_id,
+                    label=sanitize_mermaid_label(f"{rule.name}: {rule.action}", max_len=42),
+                    kind="action",
+                    state_bullets=[f"{rule.name}: {rule.condition} -> {rule.action}"],
+                    source_section=rule.name,
+                )
+            )
+            if prev_decision == "START":
+                edges.append(FSMEdge(src="START", dst=dec_id))
+            else:
+                edges.append(FSMEdge(src=prev_decision, dst=dec_id, label="No"))
+            edges.append(FSMEdge(src=dec_id, dst=act_id, label="Yes"))
+            action_ids.append(act_id)
+            prev_decision = dec_id
+
+        nodes.append(
+            FSMNode(
+                id="AGG",
+                label="Aggregate & Sort",
+                kind="action",
+                state_bullets=["Compute global aggregates and sort all lists and rows per <output_schema>."],
+                source_section="aggregates",
+            )
+        )
+        # Connect last decision No branch to AGG or fallback
+        edges.append(FSMEdge(src=prev_decision, dst="AGG", label="No"))
+        for aid in action_ids:
+            edges.append(FSMEdge(src=aid, dst="AGG"))
+
+        nodes.append(
+            FSMNode(
+                id="EMIT",
+                label="Emit Output",
+                kind="action",
+                state_bullets=["Draft final output adhering strictly to <output_schema> and <constraints>."],
+                source_section="output",
+            )
+        )
+        edges.append(FSMEdge(src="AGG", dst="EMIT"))
+
+        if has_verification_gate:
+            nodes.append(
+                FSMNode(
+                    id="VERIFY",
+                    label="Run validate.py Gate",
+                    kind="decision",
+                    state_bullets=["Run scripts/validate.py; fix all reported errors and re-run until exit 0."],
+                    source_section="verification",
+                )
+            )
+            nodes.append(
+                FSMNode(
+                    id="DONE",
+                    label="Deliver Verified Output",
+                    kind="terminal",
+                    state_bullets=[],
+                    source_section="done",
+                )
+            )
+            edges.append(FSMEdge(src="EMIT", dst="VERIFY"))
+            edges.append(FSMEdge(src="VERIFY", dst="EMIT", label="Fail"))
+            edges.append(FSMEdge(src="VERIFY", dst="DONE", label="Exit 0"))
+        else:
+            nodes.append(FSMNode(id="DONE", label="Deliver Output", kind="terminal"))
+            edges.append(FSMEdge(src="EMIT", dst="DONE"))
+
+        return FSMGraph(nodes=nodes, edges=edges, direction="TD")
+
+    # Archetype 2: Multi-Mode Router (e.g. Mode A / Mode B / Mode C)
+    mode_children: list[Section] = []
+    for sec in effective_sections:
+        if _is_mode_section(sec) and sec.children:
+            mode_children.extend(
+                c for c in sec.children if _is_mode_section(c) or sec.title.lower() in ("workflows", "modes")
+            )
+        elif _is_mode_section(sec) and not sec.children:
+            mode_children.append(sec)
+
+    if len(mode_children) >= 2:
+        nodes.append(
+            FSMNode(
+                id="START",
+                label="Classify Request Mode",
+                kind="start",
+                state_bullets=["Read target files and identify which workflow mode applies."],
+                source_section="start",
+            )
+        )
+        nodes.append(
+            FSMNode(
+                id="ROUTE",
+                label="Which Mode?",
+                kind="decision",
+                state_bullets=[],
+                source_section="route",
+            )
+        )
+        edges.append(FSMEdge(src="START", dst="ROUTE"))
+
+        mode_ids: list[str] = []
+        for idx, m_sec in enumerate(mode_children[:6], start=1):
+            mid = f"M{idx}"
+            mode_ids.append(mid)
+            nodes.append(
+                FSMNode(
+                    id=mid,
+                    label=sanitize_mermaid_label(m_sec.title, max_len=40),
+                    kind="action",
+                    state_bullets=_compact_bullets(m_sec, limit=5),
+                    source_section=m_sec.title,
+                )
+            )
+            short_edge = sanitize_mermaid_label(m_sec.title.split(":", 1)[0], max_len=18)
+            edges.append(FSMEdge(src="ROUTE", dst=mid, label=short_edge))
+
+        nodes.append(
+            FSMNode(
+                id="APPLY_RULES",
+                label="Enforce Constraints & Edit",
+                kind="action",
+                state_bullets=["Apply all rules in <constraints> and <output_schema>."],
+                source_section="constraints",
+            )
+        )
+        for mid in mode_ids:
+            edges.append(FSMEdge(src=mid, dst="APPLY_RULES"))
+
+        if has_verification_gate:
+            nodes.append(
+                FSMNode(
+                    id="VERIFY",
+                    label="Run Verification Gate",
+                    kind="decision",
+                    state_bullets=["Run scripts/validate.py and bundled checks until exit 0."],
+                    source_section="verification",
+                )
+            )
+            nodes.append(FSMNode(id="DONE", label="Finish & Report", kind="terminal"))
+            edges.append(FSMEdge(src="APPLY_RULES", dst="VERIFY"))
+            edges.append(FSMEdge(src="VERIFY", dst="APPLY_RULES", label="Fail"))
+            edges.append(FSMEdge(src="VERIFY", dst="DONE", label="Exit 0"))
+        else:
+            nodes.append(FSMNode(id="DONE", label="Finish & Report", kind="terminal"))
+            edges.append(FSMEdge(src="APPLY_RULES", dst="DONE"))
+
+        return FSMGraph(nodes=nodes, edges=edges, direction="TD")
+
+    # Archetype 3: Multi-Phase Playbook (with optional standalone branch)
+    workflow_secs: list[Section] = []
+    standalone_sec: Section | None = None
+    output_sec: Section | None = None
+
+    for sec in effective_sections:
+        t_low = sec.title.lower()
+        if sec.role == "standalone_branch":
+            standalone_sec = sec
+        elif sec.role == "output_format":
+            output_sec = sec
+        elif sec.role in ("appendix", "verification", "security"):
+            continue
+        elif "writing style" in t_low or "style guide" in t_low:
+            # Style rules belong in <constraints> / references/, not duplicate FSM phases
+            continue
+        elif sec.role in ("intake", "workflow", "decision_rules", "tracking", "general"):
+            if t_low == "preamble":
+                continue
+            workflow_secs.append(sec)
+
+    # Prefer concise phase set when routine exists
+    if not workflow_secs:
+        workflow_secs = [
+            s
+            for s in effective_sections
+            if s.role not in ("appendix", "verification", "output_format") and s.title.lower() != "preamble"
+        ][:5]
+
+    # Limit FSM action states to at most 6 crisp states for low cognitive load
+    selected_phases = workflow_secs[:6]
+
+    nodes.append(
+        FSMNode(
+            id="START",
+            label="Load Context & Inputs",
+            kind="start",
+            state_bullets=["Read skill inputs, local state/profile if applicable, and isolate untrusted text."],
+            source_section="start",
+        )
+    )
+
+    prev_id = "START"
+    if standalone_sec is not None:
+        nodes.append(
+            FSMNode(
+                id="ROUTE",
+                label="Standalone Check Only?",
+                kind="decision",
+                source_section="route",
+            )
+        )
+        nodes.append(
+            FSMNode(
+                id="STANDALONE",
+                label=sanitize_mermaid_label(standalone_sec.title, max_len=36),
+                kind="action",
+                state_bullets=_compact_bullets(standalone_sec, limit=4),
+                source_section=standalone_sec.title,
+            )
+        )
+        edges.append(FSMEdge(src="START", dst="ROUTE"))
+        edges.append(FSMEdge(src="ROUTE", dst="STANDALONE", label="Yes"))
+        prev_id = "ROUTE"
+
+    for idx, sec in enumerate(selected_phases, start=1):
+        sid = f"S{idx}"
+        nodes.append(
+            FSMNode(
+                id=sid,
+                label=sanitize_mermaid_label(sec.title, max_len=38),
+                kind="action",
+                state_bullets=_compact_bullets(sec, limit=5),
+                source_section=sec.title,
+            )
+        )
+        edge_lbl = "No (Full Run)" if prev_id == "ROUTE" else None
+        edges.append(FSMEdge(src=prev_id, dst=sid, label=edge_lbl))
+        prev_id = sid
+
+    emit_bullets = _compact_bullets(output_sec, limit=4) if output_sec else [
+        "Emit structured output conforming strictly to <output_schema>."
+    ]
+    nodes.append(
+        FSMNode(
+            id="EMIT",
+            label="Emit Structured Output",
+            kind="action",
+            state_bullets=emit_bullets,
+            source_section="output_format",
+        )
+    )
+    if prev_id == "ROUTE":
+        edges.append(FSMEdge(src="ROUTE", dst="EMIT", label="No"))
+    else:
+        edges.append(FSMEdge(src=prev_id, dst="EMIT"))
+
+    if standalone_sec is not None:
+        edges.append(FSMEdge(src="STANDALONE", dst="EMIT"))
+
+    if has_verification_gate:
+        nodes.append(
+            FSMNode(
+                id="VERIFY",
+                label="Run validate.py Gate",
+                kind="decision",
+                state_bullets=["Run scripts/validate.py on output; fix every reported error until exit 0."],
+                source_section="verification",
+            )
+        )
+        nodes.append(FSMNode(id="DONE", label="Deliver Verified Output", kind="terminal"))
+        edges.append(FSMEdge(src="EMIT", dst="VERIFY"))
+        edges.append(FSMEdge(src="VERIFY", dst="EMIT", label="Fail"))
+        edges.append(FSMEdge(src="VERIFY", dst="DONE", label="Exit 0"))
+    else:
+        nodes.append(FSMNode(id="DONE", label="Deliver Output", kind="terminal"))
+        edges.append(FSMEdge(src="EMIT", dst="DONE"))
+
+    return FSMGraph(nodes=nodes, edges=edges, direction="TD")
+
+
+def render_mermaid(graph: FSMGraph) -> str:
+    """Render an FSMGraph into valid, quoted Mermaid flowchart syntax."""
+    lines = [f"flowchart {graph.direction}"]
+    declared: set[str] = set()
+
+    for node in graph.nodes:
+        lbl = sanitize_mermaid_label(node.label)
+        if node.kind == "decision":
+            lines.append(f'    {node.id}{{"{lbl}"}}')
+        else:
+            lines.append(f'    {node.id}["{lbl}"]')
+        declared.add(node.id)
+
+    for edge in graph.edges:
+        if edge.label:
+            elbl = sanitize_mermaid_label(edge.label, max_len=24)
+            lines.append(f"    {edge.src} -->|{elbl}| {edge.dst}")
+        else:
+            lines.append(f"    {edge.src} --> {edge.dst}")
+
+    return "\n".join(lines)
+
+
+def validate_mermaid_fsm(mermaid_text: str) -> tuple[list[Finding], set[str]]:
+    """Validate Mermaid flowchart syntax and reachability, returning findings and node IDs."""
+    findings: list[Finding] = []
+    lines = [line.strip() for line in mermaid_text.splitlines() if line.strip()]
+    if not lines or not _MERMAID_HEADER_RE.match(lines[0]):
+        findings.append(
+            Finding(
+                code="LINT_MERMAID_SYNTAX",
+                severity=Severity.HIGH,
+                message="Mermaid FSM missing valid 'flowchart <DIR>' header",
+                remediation="Start <workflow_fsm> with 'flowchart TD' or 'flowchart LR'.",
+            )
+        )
+        return findings, set()
+
+    nodes: set[str] = set()
+    adjacency: dict[str, list[str]] = {}
+    in_degree: dict[str, int] = {}
+    first_node: str | None = None
+
+    for idx, line in enumerate(lines[1:], start=2):
+        if line.startswith("%%"):
+            continue
+        if line.count('"') % 2 != 0:
+            findings.append(
+                Finding(
+                    code="LINT_MERMAID_SYNTAX",
+                    severity=Severity.HIGH,
+                    message=f"Unbalanced quotes in Mermaid line {idx}: {line}",
+                    remediation="Quote labels cleanly with balanced double quotes.",
+                )
+            )
+            continue
+
+        em = _EDGE_LINE_RE.match(line)
+        if em:
+            src, dst = em.group(1), em.group(2)
+            for nid in (src, dst):
+                nodes.add(nid)
+                adjacency.setdefault(nid, [])
+                in_degree.setdefault(nid, 0)
+                if first_node is None:
+                    first_node = nid
+            adjacency[src].append(dst)
+            in_degree[dst] = in_degree.get(dst, 0) + 1
+            continue
+
+        nm = _NODE_ONLY_RE.match(line)
+        if nm:
+            nid = nm.group(1)
+            nodes.add(nid)
+            adjacency.setdefault(nid, [])
+            in_degree.setdefault(nid, 0)
+            if first_node is None:
+                first_node = nid
+            continue
+
+        findings.append(
+            Finding(
+                code="LINT_MERMAID_SYNTAX",
+                severity=Severity.HIGH,
+                message=f"Unrecognized Mermaid flowchart syntax at line {idx}: {line}",
+                remediation="Use explicit node definitions and single 'SRC --> DST' edges.",
+            )
+        )
+
+    if not nodes:
+        findings.append(
+            Finding(
+                code="LINT_MERMAID_SYNTAX",
+                severity=Severity.HIGH,
+                message="Mermaid FSM defines zero nodes",
+                remediation="Add explicit workflow states and transitions.",
+            )
+        )
+        return findings, nodes
+
+    # Check reachability from the single primary entry node
+    if first_node and in_degree.get(first_node, 0) == 0:
+        roots = [first_node]
+    else:
+        zero_deg = [n for n, deg in in_degree.items() if deg == 0]
+        roots = zero_deg[:1] if zero_deg else ([first_node] if first_node else [])
+
+    visited: set[str] = set()
+    stack = list(roots)
+    while stack:
+        cur = stack.pop()
+        if cur in visited:
+            continue
+        visited.add(cur)
+        stack.extend(adjacency.get(cur, []))
+
+    orphans = sorted(nodes - visited)
+    if orphans:
+        findings.append(
+            Finding(
+                code="LINT_FSM_ORPHAN_NODE",
+                severity=Severity.HIGH,
+                message=f"Unreachable/orphaned FSM nodes: {', '.join(orphans)}",
+                remediation="Connect every state node from the FSM entry node.",
+            )
+        )
+
+    return findings, nodes

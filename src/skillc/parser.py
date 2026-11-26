@@ -1,0 +1,525 @@
+"""Markdown and semantic XML parser for skill documents."""
+
+from __future__ import annotations
+
+import re
+
+from skillc.models import (
+    BlockquoteBlock,
+    CodeBlock,
+    ListBlock,
+    MarkdownBlock,
+    ParagraphBlock,
+    Section,
+    TableBlock,
+    XmlBlock,
+)
+
+_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+_FENCE_OPEN_RE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+)$")
+_ORDERED_ITEM_RE = re.compile(r"^\s*\d+[.)]\s+(.+)$")
+_TABLE_ROW_RE = re.compile(r"^\s*\|(.+)\|\s*$")
+_TABLE_SEP_RE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
+_BLOCKQUOTE_RE = re.compile(r"^\s*>\s?(.*)$")
+
+_XML_SINGLE_LINE_RE = re.compile(
+    r"^\s*<([a-z][a-z0-9_]{1,31})(?:\s+([^>]*?))?>(.*)</\1>\s*$"
+)
+_XML_OPEN_RE = re.compile(r"^\s*<([a-z][a-z0-9_]{1,31})(?:\s+([^>]*?))?>\s*$")
+_XML_CLOSE_RE = re.compile(r"^\s*</([a-z][a-z0-9_]{1,31})>\s*$")
+_XML_ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"')
+
+_HTML_INLINE_OR_VOID_TAGS = frozenset(
+    {
+        "a",
+        "b",
+        "br",
+        "code",
+        "details",
+        "div",
+        "em",
+        "hr",
+        "i",
+        "img",
+        "input",
+        "li",
+        "ol",
+        "p",
+        "pre",
+        "span",
+        "strong",
+        "summary",
+        "table",
+        "td",
+        "th",
+        "tr",
+        "ul",
+    }
+)
+
+_MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_SCRIPT_REF_RE = re.compile(
+    r"(?:python3?(?:\s+-I)?\s+([^\s`\"']*scripts/[^\s`\"']+\.py)|\b(scripts/[A-Za-z0-9_.-]+\.(?:py|sh))\b)"
+)
+
+
+def slugify(text: str) -> str:
+    """Convert heading text into a lowercase hyphenated slug."""
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return s or "section"
+
+
+def _parse_attrs(raw: str | None) -> dict[str, str]:
+    if not raw:
+        return {}
+    return {k: v for k, v in _XML_ATTR_RE.findall(raw)}
+
+
+def _is_structural_tag(tag: str) -> bool:
+    return tag not in _HTML_INLINE_OR_VOID_TAGS
+
+
+def extract_xml_blocks(body: str, start_line: int = 1) -> tuple[list[XmlBlock], list[tuple[str, int]]]:
+    """Extract top-level structural XML blocks and detect unclosed/mismatched tags.
+
+    Ignores fenced code blocks and standard inline HTML tags.
+    """
+    lines = body.splitlines()
+    blocks: list[XmlBlock] = []
+    unbalanced: list[tuple[str, int]] = []
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    open_tag: str | None = None
+    open_attrs: dict[str, str] = {}
+    open_line = 0
+    buf: list[str] = []
+
+    for idx, line in enumerate(lines):
+        lineno = start_line + idx
+        fence_m = _FENCE_OPEN_RE.match(line)
+        if fence_m and open_tag is None:
+            marker = fence_m.group(2)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and not fence_m.group(3).strip():
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+            continue
+
+        if in_fence:
+            continue
+
+        if open_tag is None:
+            single_m = _XML_SINGLE_LINE_RE.match(line)
+            if single_m and _is_structural_tag(single_m.group(1)):
+                blocks.append(
+                    XmlBlock(
+                        tag=single_m.group(1),
+                        attrs=_parse_attrs(single_m.group(2)),
+                        content=single_m.group(3).strip(),
+                        start_line=lineno,
+                        end_line=lineno,
+                    )
+                )
+                continue
+
+            open_m = _XML_OPEN_RE.match(line)
+            if open_m and _is_structural_tag(open_m.group(1)):
+                open_tag = open_m.group(1)
+                open_attrs = _parse_attrs(open_m.group(2))
+                open_line = lineno
+                buf = []
+                continue
+
+            close_m = _XML_CLOSE_RE.match(line)
+            if close_m and _is_structural_tag(close_m.group(1)):
+                unbalanced.append((close_m.group(1), lineno))
+        else:
+            close_m = _XML_CLOSE_RE.match(line)
+            if close_m and close_m.group(1) == open_tag:
+                blocks.append(
+                    XmlBlock(
+                        tag=open_tag,
+                        attrs=open_attrs,
+                        content="\n".join(buf).strip(),
+                        start_line=open_line,
+                        end_line=lineno,
+                    )
+                )
+                open_tag = None
+                open_attrs = {}
+                buf = []
+            else:
+                buf.append(line)
+
+    if open_tag is not None:
+        unbalanced.append((open_tag, open_line))
+
+    return blocks, unbalanced
+
+
+def parse_blocks(text: str, start_line: int = 1) -> list[MarkdownBlock]:
+    """Parse Markdown text into structured blocks while respecting code fences."""
+    lines = text.splitlines()
+    blocks: list[MarkdownBlock] = []
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        line = lines[i]
+        lineno = start_line + i
+        stripped = line.strip()
+
+        if not stripped:
+            i += 1
+            continue
+
+        # Fenced code block
+        fence_m = _FENCE_OPEN_RE.match(line)
+        if fence_m:
+            marker = fence_m.group(2)
+            fchar = marker[0]
+            flen = len(marker)
+            lang = fence_m.group(3).strip().split()[0] if fence_m.group(3).strip() else ""
+            code_lines: list[str] = []
+            j = i + 1
+            while j < n:
+                end_m = _FENCE_OPEN_RE.match(lines[j])
+                if (
+                    end_m
+                    and end_m.group(2)[0] == fchar
+                    and len(end_m.group(2)) >= flen
+                    and not end_m.group(3).strip()
+                ):
+                    break
+                code_lines.append(lines[j])
+                j += 1
+            end_line = start_line + min(j, n - 1)
+            blocks.append(
+                CodeBlock(
+                    language=lang,
+                    code="\n".join(code_lines),
+                    start_line=lineno,
+                    end_line=end_line,
+                )
+            )
+            i = j + 1
+            continue
+
+        # Structural XML block
+        single_m = _XML_SINGLE_LINE_RE.match(line)
+        if single_m and _is_structural_tag(single_m.group(1)):
+            blocks.append(
+                XmlBlock(
+                    tag=single_m.group(1),
+                    attrs=_parse_attrs(single_m.group(2)),
+                    content=single_m.group(3).strip(),
+                    start_line=lineno,
+                    end_line=lineno,
+                )
+            )
+            i += 1
+            continue
+
+        open_m = _XML_OPEN_RE.match(line)
+        if open_m and _is_structural_tag(open_m.group(1)):
+            tag = open_m.group(1)
+            attrs = _parse_attrs(open_m.group(2))
+            buf: list[str] = []
+            j = i + 1
+            while j < n:
+                close_m = _XML_CLOSE_RE.match(lines[j])
+                if close_m and close_m.group(1) == tag:
+                    break
+                buf.append(lines[j])
+                j += 1
+            end_line = start_line + min(j, n - 1)
+            blocks.append(
+                XmlBlock(
+                    tag=tag,
+                    attrs=attrs,
+                    content="\n".join(buf).strip(),
+                    start_line=lineno,
+                    end_line=end_line,
+                )
+            )
+            i = j + 1
+            continue
+
+        # Markdown pipe table
+        if (
+            _TABLE_ROW_RE.match(line)
+            and i + 1 < n
+            and _TABLE_SEP_RE.match(lines[i + 1])
+        ):
+            headers = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            rows: list[list[str]] = []
+            raw_rows = [line, lines[i + 1]]
+            j = i + 2
+            while j < n and _TABLE_ROW_RE.match(lines[j]):
+                raw_rows.append(lines[j])
+                cells = [cell.strip() for cell in lines[j].strip().strip("|").split("|")]
+                rows.append(cells)
+                j += 1
+            blocks.append(
+                TableBlock(
+                    headers=headers,
+                    rows=rows,
+                    start_line=lineno,
+                    end_line=start_line + j - 1,
+                    raw_text="\n".join(raw_rows),
+                )
+            )
+            i = j
+            continue
+
+        # Markdown list (ordered or unordered)
+        if _LIST_ITEM_RE.match(line):
+            ordered = bool(_ORDERED_ITEM_RE.match(line))
+            items: list[str] = []
+            raw_list: list[str] = []
+            j = i
+            while j < n:
+                cur = lines[j]
+                if not cur.strip():
+                    # Look ahead for continued list items of same list
+                    if j + 1 < n and _LIST_ITEM_RE.match(lines[j + 1]):
+                        raw_list.append(cur)
+                        j += 1
+                        continue
+                    break
+                m = _LIST_ITEM_RE.match(cur)
+                if m:
+                    items.append(m.group(1).strip())
+                    raw_list.append(cur)
+                    j += 1
+                    continue
+                # Indented continuation line inside a list item
+                if (cur.startswith("  ") or cur.startswith("\t")) and items:
+                    items[-1] = f"{items[-1]} {cur.strip()}"
+                    raw_list.append(cur)
+                    j += 1
+                    continue
+                break
+            blocks.append(
+                ListBlock(
+                    items=items,
+                    ordered=ordered,
+                    start_line=lineno,
+                    end_line=start_line + j - 1,
+                    raw_text="\n".join(raw_list),
+                )
+            )
+            i = j
+            continue
+
+        # Blockquote
+        if _BLOCKQUOTE_RE.match(line):
+            bq_lines: list[str] = []
+            j = i
+            while j < n and _BLOCKQUOTE_RE.match(lines[j]):
+                bq_lines.append(_BLOCKQUOTE_RE.match(lines[j]).group(1))  # type: ignore[union-attr]
+                j += 1
+            blocks.append(
+                BlockquoteBlock(
+                    text="\n".join(bq_lines).strip(),
+                    start_line=lineno,
+                    end_line=start_line + j - 1,
+                )
+            )
+            i = j
+            continue
+
+        # Paragraph
+        para_lines: list[str] = []
+        j = i
+        while j < n:
+            cur = lines[j]
+            if not cur.strip():
+                break
+            if (
+                _FENCE_OPEN_RE.match(cur)
+                or _LIST_ITEM_RE.match(cur)
+                or _BLOCKQUOTE_RE.match(cur)
+                or _HEADING_RE.match(cur)
+                or _XML_OPEN_RE.match(cur)
+                or _XML_SINGLE_LINE_RE.match(cur)
+                or (
+                    _TABLE_ROW_RE.match(cur)
+                    and j + 1 < n
+                    and _TABLE_SEP_RE.match(lines[j + 1])
+                )
+            ):
+                break
+            para_lines.append(cur.strip())
+            j += 1
+        blocks.append(
+            ParagraphBlock(
+                text=" ".join(para_lines),
+                start_line=lineno,
+                end_line=start_line + j - 1,
+            )
+        )
+        i = j
+
+    return blocks
+
+
+def parse_markdown(body: str, start_line: int = 1) -> list[Section]:
+    """Parse Markdown body into a hierarchical tree of ``Section`` objects."""
+    lines = body.splitlines()
+    flat_headings: list[tuple[int, str, int]] = []
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    in_xml_tag: str | None = None
+
+    for idx, line in enumerate(lines):
+        fence_m = _FENCE_OPEN_RE.match(line)
+        if fence_m and in_xml_tag is None:
+            marker = fence_m.group(2)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and not fence_m.group(3).strip():
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+            continue
+
+        if in_fence:
+            continue
+
+        if in_xml_tag is None:
+            open_m = _XML_OPEN_RE.match(line)
+            if open_m and _is_structural_tag(open_m.group(1)):
+                in_xml_tag = open_m.group(1)
+                continue
+        else:
+            close_m = _XML_CLOSE_RE.match(line)
+            if close_m and close_m.group(1) == in_xml_tag:
+                in_xml_tag = None
+            continue
+
+        h_m = _HEADING_RE.match(line)
+        if h_m:
+            flat_headings.append((len(h_m.group(1)), h_m.group(2).strip(), idx))
+
+    if not flat_headings:
+        blocks = parse_blocks(body, start_line=start_line)
+        end_line = start_line + max(0, len(lines) - 1)
+        return [
+            Section(
+                level=1,
+                title="Overview",
+                slug="overview",
+                start_line=start_line,
+                end_line=end_line,
+                blocks=blocks,
+                children=[],
+                raw_text=body.strip(),
+            )
+        ]
+
+    sections: list[Section] = []
+    # Preamble content before the first heading (e.g. XML blocks or intro lines)
+    first_idx = flat_headings[0][2]
+    preamble = "\n".join(lines[:first_idx]).strip()
+    if preamble:
+        sections.append(
+            Section(
+                level=1,
+                title="Preamble",
+                slug="preamble",
+                start_line=start_line,
+                end_line=start_line + first_idx - 1,
+                blocks=parse_blocks(preamble, start_line=start_line),
+                children=[],
+                raw_text=preamble,
+            )
+        )
+
+    flat_sections: list[Section] = []
+    for pos, (level, title, h_idx) in enumerate(flat_headings):
+        next_idx = flat_headings[pos + 1][2] if pos + 1 < len(flat_headings) else len(lines)
+        sec_lines = lines[h_idx + 1 : next_idx]
+        sec_text = "\n".join(sec_lines).strip()
+        sec = Section(
+            level=level,
+            title=title,
+            slug=slugify(title),
+            start_line=start_line + h_idx,
+            end_line=start_line + next_idx - 1,
+            blocks=parse_blocks(sec_text, start_line=start_line + h_idx + 1) if sec_text else [],
+            children=[],
+            raw_text=sec_text,
+        )
+        flat_sections.append(sec)
+
+    # Nest subsections cleanly under their nearest lower-level ancestor
+    stack: list[Section] = []
+    for sec in flat_sections:
+        while stack and stack[-1].level >= sec.level:
+            stack.pop()
+        if stack:
+            stack[-1].children.append(sec)
+        else:
+            sections.append(sec)
+        stack.append(sec)
+
+    return sections
+
+
+def extract_markdown_links(text: str) -> list[tuple[str, str, int]]:
+    """Return ``(label, target, line_number)`` for local Markdown links outside code fences."""
+    results: list[tuple[str, str, int]] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    for idx, line in enumerate(text.splitlines(), start=1):
+        fence_m = _FENCE_OPEN_RE.match(line)
+        if fence_m:
+            marker = fence_m.group(2)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and not fence_m.group(3).strip():
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+            continue
+        if in_fence:
+            continue
+
+        for m in _MD_LINK_RE.finditer(line):
+            label, target = m.group(1).strip(), m.group(2).strip()
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            clean_target = target.split("#", 1)[0].split("?", 1)[0]
+            if clean_target:
+                results.append((label, clean_target, idx))
+
+    return results
+
+
+def extract_script_invocations(text: str) -> list[str]:
+    """Return distinct local script paths referenced in the document."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in _SCRIPT_REF_RE.finditer(text):
+        path = (m.group(1) or m.group(2) or "").strip()
+        if path and path not in seen:
+            seen.add(path)
+            found.append(path)
+    return found
