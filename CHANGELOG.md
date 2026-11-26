@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-26
+
 ### Changed
-- Renamed project, Python package (`src/skilltune/`), CLI entrypoint (`skilltune`), zipapp archive (`skilltune.pyz`), agent skill target (`.claude/skills/skilltune`), and CI/Release workflows from `skillc` to **SkillTune** (`skilltune`), while retaining backwards-compatible detection for legacy `scripts/skillc_validate.py` outputs.
+- Renamed project, Python package (`src/skilltune/`), CLI entrypoint (`skilltune`), zipapp archive (`skilltune.pyz`), agent skill target (`.claude/skills/skilltune`), and CI/Release workflows from `skillc` to **SkillTune** (`skilltune`), keeping backwards-compatible detection for legacy `scripts/skillc_validate.py` outputs.
+
+### Added
+- Offline 3-task wild-skill A/B evaluation harness (`evals/wild_rubrics.py`, `evals/wild_runner.py`) plus unit and regression coverage across real-world skills.
+
+### Fixed
+- Empty-core frontmatter trigger compression, nested `references/` relative path-traversal checks, operator/prose filtering in replacement rules, and parent context for elliptical sub-bullets.
+- Multi-H1 workflow phase unwrapping, fenced `scripts/` invocation preservation inside short sections, dense `references/` overflow capping, and copying companion asset directories (`reference/`, `rules/`, `lib/`, `docs/`, `guides/`, `examples/`, `templates/`, `assets/`, `schemas/`).
 
 ## [0.1.0] - 2026-11-26
 

@@ -8,7 +8,7 @@ from skilltune.linter import lint_skill
 from skilltune.scaffold import init_skill, install_agent_skill
 from skilltune.security import audit_skill
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
