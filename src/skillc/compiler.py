@@ -76,7 +76,7 @@ def _compute_constraint_preservation(orig_ir: SkillIR, comp_ir: SkillIR) -> tupl
     refs_dir = comp_root / "references"
     if refs_dir.is_dir():
         for rf in sorted(refs_dir.glob("*.md")):
-            comp_corpus += "\n" + rf.read_text(encoding="utf-8", errors="replace")
+            comp_corpus += "\n" + safe_read_text(rf, root=comp_root)
 
     for inv in extract_script_invocations(orig_ir.raw_text):
         script_name = Path(inv).name
@@ -141,15 +141,17 @@ def _safe_copy_package_assets(
         rel = item.relative_to(src_root)
         if rel.name == "SKILL.md" and len(rel.parts) == 1:
             continue
+
+        if is_runtime_or_sensitive_file(rel):
+            if not copy_runtime:
+                if item.is_file() or item.is_symlink():
+                    skipped_runtime.append(str(rel))
+                continue
+
         if item.is_symlink():
             ensure_within_root(item, src_root)
         if not item.is_file():
             continue
-
-        if is_runtime_or_sensitive_file(rel):
-            if not copy_runtime:
-                skipped_runtime.append(str(rel))
-                continue
 
         # Map root companion .md docs (e.g. sources.md) into references/
         if rel.parts[0] == "scripts":
@@ -210,6 +212,7 @@ def compile_skill(
         orig_tokens = ir.raw_tokens
         comp_tokens = estimate_tokens(compiled_md)
         reduction = round(100.0 * (orig_tokens - comp_tokens) / orig_tokens, 1) if orig_tokens else 0.0
+        orig_audit = audit_skill(source)
         dry_diff = DiffReport(
             orig_path=str(source),
             compiled_path=str(dest),
@@ -224,7 +227,7 @@ def compile_skill(
             compiled_lint_errors=dry_lint.error_count,
             orig_lint_warnings=orig_lint.warning_count,
             compiled_lint_warnings=dry_lint.warning_count,
-            orig_security_findings=0,
+            orig_security_findings=len(orig_audit.findings),
             compiled_security_findings=0,
             constraints_preserved_pct=100.0,
             missing_constraints=[],
@@ -241,7 +244,7 @@ def compile_skill(
             copied_scripts=list(ir.scripts),
             skipped_runtime_files=list(ir.skipped_runtime_files),
             lint_report=dry_lint,
-            audit_report=audit_skill(source),
+            audit_report=orig_audit,
             diff_report=dry_diff,
         )
 
@@ -287,9 +290,6 @@ def compile_skill(
     lint_report = lint_skill(dest)
     audit_report = audit_skill(dest)
     diff_report = diff_skills(source, dest)
-
-    # Sanity check generated validator script syntax by reading back safely
-    safe_read_text(val_dest, root=dest)
 
     return CompileResult(
         source=str(source),

@@ -344,20 +344,26 @@ def parse_blocks(text: str, start_line: int = 1) -> list[MarkdownBlock]:
             cur = lines[j]
             if not cur.strip():
                 break
-            if (
-                _FENCE_OPEN_RE.match(cur)
-                or _LIST_ITEM_RE.match(cur)
-                or _BLOCKQUOTE_RE.match(cur)
-                or _HEADING_RE.match(cur)
-                or _XML_OPEN_RE.match(cur)
-                or _XML_SINGLE_LINE_RE.match(cur)
-                or (
-                    _TABLE_ROW_RE.match(cur)
-                    and j + 1 < n
-                    and _TABLE_SEP_RE.match(lines[j + 1])
+            if j > i:
+                single_cur = _XML_SINGLE_LINE_RE.match(cur)
+                open_cur = _XML_OPEN_RE.match(cur)
+                is_struct_xml = bool(
+                    (single_cur and _is_structural_tag(single_cur.group(1)))
+                    or (open_cur and _is_structural_tag(open_cur.group(1)))
                 )
-            ):
-                break
+                if (
+                    _FENCE_OPEN_RE.match(cur)
+                    or _LIST_ITEM_RE.match(cur)
+                    or _BLOCKQUOTE_RE.match(cur)
+                    or _HEADING_RE.match(cur)
+                    or is_struct_xml
+                    or (
+                        _TABLE_ROW_RE.match(cur)
+                        and j + 1 < n
+                        and _TABLE_SEP_RE.match(lines[j + 1])
+                    )
+                ):
+                    break
             para_lines.append(cur.strip())
             j += 1
         blocks.append(
@@ -367,7 +373,7 @@ def parse_blocks(text: str, start_line: int = 1) -> list[MarkdownBlock]:
                 end_line=start_line + j - 1,
             )
         )
-        i = j
+        i = max(j, i + 1)
 
     return blocks
 
@@ -499,7 +505,7 @@ def extract_markdown_links(text: str) -> list[tuple[str, str, int]]:
                 fence_char = ""
                 fence_len = 0
             continue
-        if in_fence:
+        if in_fence or "](" not in line:
             continue
 
         for m in _MD_LINK_RE.finditer(line):

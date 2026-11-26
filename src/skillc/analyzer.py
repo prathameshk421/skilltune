@@ -209,12 +209,15 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
             # Exclude lines purely about em-dashes or raw CLI flags
             if "em-dash" not in tail.lower() and "em dash" not in tail.lower():
                 # Drop tokens qualified by conditional exceptions like "`orchestrated` (unless ...)"
-                tail_clean = re.sub(
-                    r"[`\"“]?[A-Za-z0-9_-]+[`\"”]?\s*\([^)]*\bunless\b[^)]*\)",
-                    "",
-                    tail,
-                    flags=re.IGNORECASE,
-                )
+                if "unless" in tail.lower():
+                    tail_clean = re.sub(
+                        r"(?<![A-Za-z0-9_-])[`\"“]?[A-Za-z0-9_-]+[`\"”]?\s*\([^)\n]*\bunless\b[^)\n]*\)",
+                        "",
+                        tail,
+                        flags=re.IGNORECASE,
+                    )
+                else:
+                    tail_clean = tail
                 tokens = [g1 or g2 for g1, g2 in _QUOTED_OR_TICKED_RE.findall(tail_clean)]
                 if not tokens and "," in tail_clean:
                     tokens = [part.strip() for part in tail_clean.split(",")]
@@ -412,7 +415,23 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
     if m_sent_words:
         spec.draft_max_sentence_words = int(m_sent_words.group(1))
 
-    # 10. Existing validator scripts in verification sections (preserve full command + flags)
+    # 10. Existing validator scripts in verification sections (preserve safe script + flags)
+    def _is_safe_validator_cmd(cmd: str) -> bool:
+        if cmd.startswith(("validate.py", "scripts/validate.py", "scripts/skillc_validate.py")):
+            return False
+        if not re.match(r"^scripts/[A-Za-z0-9_.-]+\.py(?:\s|$)", cmd):
+            return False
+        # Permit safe documentation placeholders like <path/to/resume.tex> before shell-operator check
+        cmd_no_placeholders = re.sub(r"<[A-Za-z0-9_./-]+>", "", cmd)
+        if any(
+            tok in cmd_no_placeholders
+            for tok in (";", "&&", "||", "|", "`", "$(", ">", "<", "\n", "\r")
+        ):
+            return False
+        if re.search(r"(?:^|\s)-[cm](?:\s|$)", cmd):
+            return False
+        return True
+
     flat = _flatten_sections(sections)
     ver_cmds: list[str] = []
     for s in flat:
@@ -425,12 +444,13 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
                     if re.match(r"^python3?\s+", cs) and ".py" in cs:
                         normalized = re.sub(r"\S*?(scripts/[A-Za-z0-9_.-]+\.py)", r"\1", cs)
                         normalized = re.sub(r"^python3?\s+(?:-I\s+)?", "", normalized)
-                        if not normalized.startswith(("validate.py", "scripts/validate.py")):
+                        if _is_safe_validator_cmd(normalized):
                             ver_cmds.append(normalized)
         if not ver_cmds:
             for inv in extract_script_invocations(s.raw_text):
                 norm = re.sub(r"^\S*?(scripts/[A-Za-z0-9_.-]+\.py)", r"\1", inv)
-                ver_cmds.append(norm)
+                if _is_safe_validator_cmd(norm):
+                    ver_cmds.append(norm)
     spec.existing_validators = _dedup_preserve(ver_cmds)
 
     return spec
@@ -485,7 +505,7 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
     raw_text = safe_read_text(skill_md, root=root)
     fm, body, body_start = parse_frontmatter(raw_text, fallback_name=root.name)
     sections = parse_markdown(body, start_line=body_start)
-    _flatten_sections(sections)
+    flat = _flatten_sections(sections)
 
     scripts: list[str] = []
     existing_refs: list[str] = []
@@ -523,7 +543,7 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
 
     # Collect explicit security and integrity rules (prioritize non-negotiable integrity/fee lines)
     sec_rules: list[str] = []
-    for sec in _flatten_sections(sections):
+    for sec in flat:
         if sec.role == "security":
             for line in sec.raw_text.splitlines():
                 ls = line.strip()
@@ -546,7 +566,7 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
     # Collect output template & rules
     output_templates: list[str] = []
     output_rules: list[str] = []
-    for sec in _flatten_sections(sections):
+    for sec in flat:
         if sec.role == "output_format":
             for blk in sec.blocks:
                 if blk.kind == "code" and blk.language in ("", "text", "markdown"):
@@ -566,7 +586,7 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
 
     # Collect verification rules/checklists alongside existing validator commands
     ver_rules: list[str] = []
-    for sec in _flatten_sections(sections):
+    for sec in flat:
         if sec.role == "verification":
             for line in sec.raw_text.splitlines():
                 ls = line.strip()

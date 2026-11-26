@@ -139,7 +139,6 @@ def synthesize_fsm(
 ) -> FSMGraph:
     """Synthesize a clean Mermaid workflow FSM tailored to the skill archetype."""
     offloaded = offloaded_sections or set()
-    """Synthesize a clean Mermaid workflow FSM tailored to the skill archetype."""
     nodes: list[FSMNode] = []
     edges: list[FSMEdge] = []
 

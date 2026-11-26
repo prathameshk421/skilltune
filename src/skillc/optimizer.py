@@ -148,11 +148,12 @@ def _collect_offloads(
     sections: list[Section],
     offload_lines: int,
     offload_tokens: int,
-) -> tuple[list[OffloadedReference], dict[str, list[str]]]:
+    reserved_names: set[str] | None = None,
+) -> tuple[list[OffloadedReference], dict[str, list[str]], set[str]]:
     """Identify sections/tables to offload and map section titles -> reference filenames."""
     offloads: list[OffloadedReference] = []
     section_to_refs: dict[str, list[str]] = {}
-    used_names: set[str] = set()
+    used_names: set[str] = set(reserved_names or ())
 
     effective = _unwrap_h1_sections(sections)
 
@@ -190,7 +191,7 @@ def _collect_offloads(
                 section_to_refs.setdefault(sec.title, []).append(f"references/{fname}")
                 section_to_refs.setdefault(ch.title, []).append(f"references/{fname}")
 
-    return offloads, section_to_refs
+    return offloads, section_to_refs, used_names
 
 
 def _is_emitted_node(node: FSMNode) -> bool:
@@ -280,10 +281,12 @@ def optimize_ir(
         max_tokens=eff_fm_tokens,
     )
 
-    offloads, section_to_refs = _collect_offloads(
+    reserved = {r.split("/")[-1] for r in ir.existing_references}
+    offloads, section_to_refs, used_names = _collect_offloads(
         ir.sections,
         offload_lines=eff_lines,
         offload_tokens=eff_tokens,
+        reserved_names=reserved,
     )
     ir.offloaded_references = offloads
 
@@ -335,9 +338,10 @@ def optimize_ir(
             emitted_refs.add(ref_norm)
 
     if ir.output_template and len(ir.output_template.splitlines()) > 35:
+        tpl_fname = _clean_ref_filename("output template", used_names)
         ir.offloaded_references.append(
             OffloadedReference(
-                filename="output-template.md",
+                filename=tpl_fname,
                 title="Output Template",
                 summary="Full example output template.",
                 content=f"# Output Template\n\n```text\n{ir.output_template}\n```\n",
@@ -345,6 +349,6 @@ def optimize_ir(
                 tokens_saved=estimate_tokens(ir.output_template),
             )
         )
-        ir.output_template = "Follow the exact section layout in `references/output-template.md`."
+        ir.output_template = f"Follow the exact section layout in `references/{tpl_fname}`."
 
     return ir

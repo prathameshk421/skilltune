@@ -15,7 +15,12 @@ from skillc.parser import (
     extract_xml_blocks,
     parse_markdown,
 )
-from skillc.security import is_runtime_or_sensitive_file, resolve_skill_entry, safe_read_text
+from skillc.security import (
+    ensure_within_root,
+    is_runtime_or_sensitive_file,
+    resolve_skill_entry,
+    safe_read_text,
+)
 from skillc.tokens import count_instructions, estimate_tokens
 
 _MERMAID_FENCE_RE = re.compile(r"```mermaid\s*\n(.*?)\n```", re.DOTALL)
@@ -320,9 +325,12 @@ def lint_skill_text(
             if "<" in target or ">" in target:
                 continue
             target_path = Path(target)
-            if is_runtime_or_sensitive_file(target_path) or target.startswith("../"):
+            if is_runtime_or_sensitive_file(target_path):
                 continue
-            resolved = root / target_path
+            try:
+                resolved = ensure_within_root(root / target_path, root)
+            except ValueError:
+                continue
             if not resolved.exists():
                 findings.append(
                     Finding(
@@ -336,9 +344,13 @@ def lint_skill_text(
                 )
 
         for script_rel in extract_script_invocations(body):
-            if "<" in script_rel or ">" in script_rel or script_rel.startswith("../"):
+            if "<" in script_rel or ">" in script_rel:
                 continue
-            if not (root / script_rel).exists():
+            try:
+                s_resolved = ensure_within_root(root / script_rel, root)
+            except ValueError:
+                continue
+            if not s_resolved.exists():
                 findings.append(
                     Finding(
                         code="LINT_BROKEN_LINK",

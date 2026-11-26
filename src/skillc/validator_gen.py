@@ -23,12 +23,30 @@ SPEC: dict = json.loads(__SPEC_JSON__)
 _H1_RE = re.compile(r"^#\s+")
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-_FENCE_OPEN_RE = re.compile(r"^\s*(?:```|~~~)\s*([A-Za-z0-9_-]*)")
+_FENCE_OPEN_RE = re.compile(r"^\s*(```+|~~~+)\s*([A-Za-z0-9_-]*)")
 _DOC_FENCE_LANGS = {"latex", "tex", "markdown", "md", "text", "txt"}
 _JSON_BLOCK_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
 _URL_RE = re.compile(r"https?://\S+")
 _HREF_RE = re.compile(r"\\href\{[^}]*\}")
 _CLI_FLAG_RE = re.compile(r"(?<![A-Za-z0-9-])--[a-z][a-z0-9-]{2,}")
+
+
+def _fence_step(
+    line: str, fence_char: str, fence_len: int, keep_doc_fences: bool
+) -> tuple[bool, str, int, bool]:
+    """Track fenced code block boundaries by matching fence char and length."""
+    m = _FENCE_OPEN_RE.match(line)
+    if not m:
+        return False, fence_char, fence_len, False
+    marker = m.group(1)
+    trailing = line[m.end() :].strip()
+    if not fence_char:
+        lang = m.group(2).lower()
+        is_doc = keep_doc_fences and lang in _DOC_FENCE_LANGS
+        return True, marker[0], len(marker), not is_doc
+    if marker[0] == fence_char and len(marker) >= fence_len and not trailing:
+        return True, "", 0, False
+    return False, fence_char, fence_len, False
 
 
 def _extract_tex_document_body(text: str) -> str:
@@ -55,19 +73,13 @@ def _extract_tex_document_body(text: str) -> str:
 def _strip_code_fences(text: str, keep_doc_fences: bool = True) -> str:
     """Strip fenced code/JSON blocks while keeping primary fenced document deliverables."""
     out: list[str] = []
-    in_fence = False
+    fchar = ""
+    flen = 0
     skip_fence = False
     for line in text.splitlines():
-        m_close_or_open = _FENCE_RE.match(line)
-        if m_close_or_open:
-            if not in_fence:
-                in_fence = True
-                m_lang = _FENCE_OPEN_RE.match(line)
-                lang = m_lang.group(1).lower() if m_lang else ""
-                skip_fence = not (keep_doc_fences and lang in _DOC_FENCE_LANGS)
-            else:
-                in_fence = False
-                skip_fence = False
+        toggled, fchar, flen, next_skip = _fence_step(line, fchar, flen, keep_doc_fences)
+        if toggled:
+            skip_fence = next_skip if fchar else False
             continue
         if not skip_fence:
             out.append(line)
@@ -85,24 +97,19 @@ def _check_forbidden_words(
     failures: list[str] = []
     if not words:
         return failures
-    in_fence = False
+    compiled = [(w, re.compile(r"\b" + re.escape(w) + r"\b", re.IGNORECASE)) for w in words]
+    fchar = ""
+    flen = 0
     skip_fence = False
     for lineno, line in enumerate(text.splitlines(), start=1):
-        if _FENCE_RE.match(line):
-            if not in_fence:
-                in_fence = True
-                m_lang = _FENCE_OPEN_RE.match(line)
-                lang = m_lang.group(1).lower() if m_lang else ""
-                skip_fence = (not check_code) and (lang not in _DOC_FENCE_LANGS)
-            else:
-                in_fence = False
-                skip_fence = False
+        toggled, fchar, flen, raw_skip = _fence_step(line, fchar, flen, keep_doc_fences=True)
+        if toggled:
+            skip_fence = ((not check_code) and raw_skip) if fchar else False
             continue
-        if in_fence and skip_fence:
+        if skip_fence:
             continue
         scan_line = _strip_urls_for_lint(line)
-        for word in words:
-            pat = re.compile(r"\b" + re.escape(word) + r"\b", re.IGNORECASE)
+        for word, pat in compiled:
             if pat.search(scan_line):
                 hint = replacements.get(word.lower())
                 if hint:
@@ -122,20 +129,15 @@ def _check_forbidden_substrings(
     failures: list[str] = []
     if not substrings:
         return failures
-    in_fence = False
+    fchar = ""
+    flen = 0
     skip_fence = False
     for lineno, line in enumerate(text.splitlines(), start=1):
-        if _FENCE_RE.match(line):
-            if not in_fence:
-                in_fence = True
-                m_lang = _FENCE_OPEN_RE.match(line)
-                lang = m_lang.group(1).lower() if m_lang else ""
-                skip_fence = (not check_code) and (lang not in _DOC_FENCE_LANGS)
-            else:
-                in_fence = False
-                skip_fence = False
+        toggled, fchar, flen, raw_skip = _fence_step(line, fchar, flen, keep_doc_fences=True)
+        if toggled:
+            skip_fence = ((not check_code) and raw_skip) if fchar else False
             continue
-        if in_fence and skip_fence:
+        if skip_fence:
             continue
         raw_low = line.lower()
         stripped_low = _strip_urls_for_lint(line).lower()
@@ -253,24 +255,31 @@ def _check_json_contract(text: str) -> list[str]:
                     f"JSON_NESTED_KEYS: '{parent_key}[{idx}]' missing {missing}, unexpected {extra}{hint_str} -> FIX: Use exact keys {expected_child_keys}."
                 )
 
+    def _check_sorted(vals: object, label: str) -> None:
+        if not isinstance(vals, list):
+            return
+        try:
+            expected = sorted(vals)
+        except TypeError:
+            failures.append(
+                f"JSON_SORTED: '{label}' contains incomparable element types -> FIX: Use homogeneous sortable scalar items."
+            )
+            return
+        if vals != expected:
+            failures.append(
+                f"JSON_SORTED: '{label}' is not sorted ascending -> FIX: Sort '{label}' alphabetically ({expected})."
+            )
+
     for sfield in SPEC.get("json_sorted_list_fields") or []:
         if "[]." in sfield:
             parent_k, child_k = sfield.split("[].", 1)
             arr = data.get(parent_k)
             if isinstance(arr, list):
                 for idx, item in enumerate(arr):
-                    if isinstance(item, dict) and isinstance(item.get(child_k), list):
-                        vals = item[child_k]
-                        if vals != sorted(vals):
-                            failures.append(
-                                f"JSON_SORTED: '{parent_k}[{idx}].{child_k}' is not sorted ascending -> FIX: Sort list A->Z ({sorted(vals)})."
-                            )
+                    if isinstance(item, dict):
+                        _check_sorted(item.get(child_k), f"{parent_k}[{idx}].{child_k}")
         else:
-            vals = data.get(sfield)
-            if isinstance(vals, list) and vals != sorted(vals):
-                failures.append(
-                    f"JSON_SORTED: '{sfield}' is not sorted ascending -> FIX: Sort '{sfield}' alphabetically ({sorted(vals)})."
-                )
+            _check_sorted(data.get(sfield), sfield)
 
     return failures
 

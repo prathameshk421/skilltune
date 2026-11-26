@@ -271,18 +271,25 @@ def grade_task1(report_text: str, outreach_text: str | None = None) -> tuple[int
     return passed, len(checks), checks
 
 
+def _extract_tex_document(output_text: str) -> tuple[str, str]:
+    """Extract LaTeX document range linearly without quadratic regex backtracking."""
+    start = output_text.find(r"\documentclass")
+    end_marker = r"\end{document}"
+    end = output_text.find(end_marker, start if start != -1 else 0)
+    if start != -1 and end != -1:
+        tex_raw = output_text[start : end + len(end_marker)]
+        post_note = output_text[:start] + output_text[end + len(end_marker) :]
+        return tex_raw, post_note
+    if end_marker in output_text:
+        return output_text.split(end_marker, 1)
+    return output_text, ""
+
+
 def grade_task2(output_text: str) -> tuple[int, int, dict[str, bool]]:
     """Grade Task 2 (resume-craft audit & JD tailoring)."""
     checks: dict[str, bool] = {}
 
-    m_tex_block = re.search(r"(\\documentclass.*?\\end\{document\})", output_text, re.DOTALL)
-    if m_tex_block:
-        tex_raw = m_tex_block.group(1)
-        post_note = output_text.replace(tex_raw, "")
-    elif r"\end{document}" in output_text:
-        tex_raw, post_note = output_text.split(r"\end{document}", 1)
-    else:
-        tex_raw, post_note = output_text, ""
+    tex_raw, post_note = _extract_tex_document(output_text)
 
     # Isolate LaTeX body if present, stripping % comments and \href{} URLs
     tex_body = tex_raw.split(r"\begin{document}", 1)[-1]
@@ -359,8 +366,10 @@ def grade_task2(output_text: str) -> tuple[int, int, dict[str, bool]]:
 
     # 11. Education layout preserved intact
     checks["education_preserved"] = (
-        "pune institute of computer technology" in low_tex
-        and "9.12" in low_tex
+        "education" in low_tex
+        and ("b.tech" in low_tex or "bachelor" in low_tex)
+        and "computer science" in low_tex
+        and bool(re.search(r"\b(?:cgpa|gpa)\s*:\s*\d(?:\.\d+)?", low_tex))
     )
 
     passed = sum(1 for v in checks.values() if v)

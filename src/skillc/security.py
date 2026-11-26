@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from skillc.frontmatter import parse_frontmatter
+from skillc.frontmatter import _DANGEROUS_YAML_TAG_RE, parse_frontmatter
 from skillc.models import AuditReport, Finding, Severity
 from skillc.parser import extract_markdown_links, extract_xml_blocks
 
@@ -220,15 +220,18 @@ def _scan_python_fallback(rel_label: str, source: str) -> list[Finding]:
                     remediation="Pass an argv list and set shell=False.",
                 )
             )
-        if re.search(r"\b(?:pickle|marshal)\.(?:load|loads)\s*\(|\bshelve\.open\s*\(", line):
+        if re.search(
+            r"\b(?:pickle|cPickle|marshal)\.(?:load|loads)\s*\(|\bshelve\.open\s*\(|\byaml\.(?:unsafe_)?load\s*\(",
+            line,
+        ):
             findings.append(
                 Finding(
                     code="SEC_PY_UNSAFE_DESER",
                     severity=Severity.CRITICAL,
-                    message="Potential unsafe binary deserialization detected in fallback scan",
+                    message="Potential unsafe binary/YAML deserialization detected in fallback scan",
                     line=lineno,
                     file=rel_label,
-                    remediation="Use JSON or another non-executable serialization format.",
+                    remediation="Use JSON or yaml.safe_load() instead of unsafe deserialization.",
                 )
             )
     return findings
@@ -299,19 +302,37 @@ def _scan_python_ast(script_path: Path, rel_label: str, source: str) -> list[Fin
         )
         return findings
 
+    module_aliases: dict[str, str] = {}
+    symbol_imports: dict[str, tuple[str, str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local_name = alias.asname or alias.name.split(".", 1)[0]
+                module_aliases[local_name] = alias.name if alias.asname else alias.name.split(".", 1)[0]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            base_mod = node.module.split(".", 1)[0]
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local_name = alias.asname or alias.name
+                symbol_imports[local_name] = (base_mod, alias.name)
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             fn = node.func
             fn_name = ""
             mod_name = ""
             if isinstance(fn, ast.Name):
-                fn_name = fn.id
+                if fn.id in symbol_imports:
+                    mod_name, fn_name = symbol_imports[fn.id]
+                else:
+                    fn_name = fn.id
             elif isinstance(fn, ast.Attribute):
                 fn_name = fn.attr
                 if isinstance(fn.value, ast.Name):
-                    mod_name = fn.value.id
+                    mod_name = module_aliases.get(fn.value.id, fn.value.id)
 
-            if not mod_name and fn_name in ("eval", "exec", "compile", "__import__"):
+            if mod_name in ("", "builtins") and fn_name in ("eval", "exec", "compile", "__import__"):
                 findings.append(
                     Finding(
                         code="SEC_PY_EVAL_EXEC",
@@ -576,6 +597,102 @@ def _scan_markdown_text(text: str, rel_label: str, root: Path, check_boundary: b
     return findings
 
 
+def _scan_shell_text(text: str, rel_label: str) -> list[Finding]:
+    """Scan shell scripts for Trojan Unicode, dangerous shell constructs, secrets, and PII."""
+    findings: list[Finding] = []
+    for idx, line in enumerate(text.splitlines(), start=1):
+        check_line = line[1:] if idx == 1 and line.startswith("\ufeff") else line
+        if "\ufeff" in check_line or _TROJAN_CHARS_RE.search(check_line):
+            findings.append(
+                Finding(
+                    code="SEC_TROJAN_UNICODE",
+                    severity=Severity.CRITICAL,
+                    message="Hidden zero-width, bidi control, or Unicode tag character detected",
+                    line=idx,
+                    file=rel_label,
+                    remediation="Remove invisible Unicode control characters immediately.",
+                )
+            )
+        for pattern, desc, sev in _DANGEROUS_SHELL_PATTERNS:
+            if pattern.search(line):
+                findings.append(
+                    Finding(
+                        code="SEC_DANGEROUS_SHELL",
+                        severity=sev,
+                        message=desc,
+                        line=idx,
+                        file=rel_label,
+                        remediation="Remove unsafe shell construct or replace with audited script.",
+                    )
+                )
+        for pattern, secret_name in _SECRET_PATTERNS:
+            if pattern.search(line):
+                findings.append(
+                    Finding(
+                        code="SEC_HARDCODED_SECRET",
+                        severity=Severity.CRITICAL,
+                        message=f"Potential hardcoded credential ({secret_name})",
+                        line=idx,
+                        file=rel_label,
+                        remediation="Remove secrets from scripts and read from environment/secret manager.",
+                    )
+                )
+        if _PHONE_PII_RE.search(line) or _HOME_PATH_RE.search(line):
+            findings.append(
+                Finding(
+                    code="SEC_PII_EXPOSURE",
+                    severity=Severity.MEDIUM,
+                    message="Personal phone number or local home-directory path in shell script",
+                    line=idx,
+                    file=rel_label,
+                    remediation="Replace personal data with runtime parameters or environment variables.",
+                )
+            )
+    return findings
+
+
+def _scan_yaml_text(text: str, rel_label: str) -> list[Finding]:
+    """Scan YAML files for unsafe constructor tags, Trojan Unicode, and secrets."""
+    findings: list[Finding] = []
+    for idx, line in enumerate(text.splitlines(), start=1):
+        check_line = line[1:] if idx == 1 and line.startswith("\ufeff") else line
+        if "\ufeff" in check_line or _TROJAN_CHARS_RE.search(check_line):
+            findings.append(
+                Finding(
+                    code="SEC_TROJAN_UNICODE",
+                    severity=Severity.CRITICAL,
+                    message="Hidden zero-width, bidi control, or Unicode tag character detected",
+                    line=idx,
+                    file=rel_label,
+                    remediation="Remove invisible Unicode control characters immediately.",
+                )
+            )
+        if _DANGEROUS_YAML_TAG_RE.search(line):
+            findings.append(
+                Finding(
+                    code="SEC_UNSAFE_YAML",
+                    severity=Severity.CRITICAL,
+                    message=f"Unsafe YAML constructor tag detected in '{rel_label}'",
+                    line=idx,
+                    file=rel_label,
+                    remediation="Remove unsafe YAML tags such as !!python/.",
+                )
+            )
+        for pattern, secret_name in _SECRET_PATTERNS:
+            if pattern.search(line):
+                findings.append(
+                    Finding(
+                        code="SEC_HARDCODED_SECRET",
+                        severity=Severity.CRITICAL,
+                        message=f"Potential hardcoded credential ({secret_name})",
+                        line=idx,
+                        file=rel_label,
+                        remediation="Remove secrets from YAML files and load from env/secret manager.",
+                    )
+                )
+    return findings
+
+
 def audit_skill(path: Path) -> AuditReport:
     """Run static security audit across a skill file or package directory."""
     skill_md, root, is_dir = resolve_skill_entry(path)
@@ -586,7 +703,7 @@ def audit_skill(path: Path) -> AuditReport:
     if is_dir:
         for item in sorted(root.rglob("*")):
             rel = item.relative_to(root)
-            if any(part in _RUNTIME_DIRS for part in rel.parts):
+            if any(part.lower() in _RUNTIME_DIRS for part in rel.parts):
                 continue
             if item.is_symlink():
                 try:
@@ -605,10 +722,12 @@ def audit_skill(path: Path) -> AuditReport:
             if item.is_file():
                 candidate_files.append(item)
     else:
+        symlink_escaped = False
         if skill_md.is_symlink():
             try:
                 ensure_within_root(skill_md, root)
             except ValueError:
+                symlink_escaped = True
                 report.findings.append(
                     Finding(
                         code="SEC_SYMLINK_ESCAPE",
@@ -618,7 +737,8 @@ def audit_skill(path: Path) -> AuditReport:
                         remediation="Use a regular file inside the skill directory.",
                     )
                 )
-        candidate_files.append(skill_md)
+        if not symlink_escaped:
+            candidate_files.append(skill_md)
 
     for fpath in candidate_files:
         rel_label = str(fpath.relative_to(root)) if is_dir else fpath.name
@@ -664,6 +784,10 @@ def audit_skill(path: Path) -> AuditReport:
             )
         elif suffix == ".py":
             report.findings.extend(_scan_python_ast(fpath, rel_label=rel_label, source=content))
+        elif suffix == ".sh":
+            report.findings.extend(_scan_shell_text(content, rel_label=rel_label))
+        elif suffix in (".yaml", ".yml"):
+            report.findings.extend(_scan_yaml_text(content, rel_label=rel_label))
 
     return report
 
