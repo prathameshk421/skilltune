@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 192" width="760" height="192" role="img" aria-label="SkillTune — LLM Skill Compiler">
+  <defs>
+    <linearGradient id="bgGradD" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#111C33"/>
+    </linearGradient>
+    <radialGradient id="glowGradD" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="flowGradD" x1="140" y1="130" x2="372" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="50%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="wordGradD" x1="300" y1="0" x2="468" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="55%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="emGradD" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Embedded Emblem Mark (144x144 centered at y=24) -->
+  <g transform="translate(24, 24) scale(0.28125)">
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgGradD)" stroke="#1E293B" stroke-width="5"/>
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glowGradD)"/>
+    <line x1="92" y1="146" x2="420" y2="146" stroke="#24324B" stroke-width="22" stroke-linecap="round"/>
+    <line x1="92" y1="256" x2="420" y2="256" stroke="#24324B" stroke-width="22" stroke-linecap="round"/>
+    <line x1="92" y1="366" x2="420" y2="366" stroke="#24324B" stroke-width="22" stroke-linecap="round"/>
+    <path d="M 190 146 H 224 Q 256 146 256 178 V 200" fill="none" stroke="url(#flowGradD)" stroke-width="22" stroke-linecap="round"/>
+    <path d="M 256 312 V 334 Q 256 366 288 366 H 316" fill="none" stroke="url(#flowGradD)" stroke-width="22" stroke-linecap="round"/>
+    <circle cx="154" cy="146" r="35" fill="#0B1120" stroke="#22D3EE" stroke-width="18"/>
+    <circle cx="154" cy="146" r="11" fill="#22D3EE"/>
+    <polygon points="256,196 316,256 256,316 196,256" fill="#0F172A" stroke="url(#flowGradD)" stroke-width="18" stroke-linejoin="round"/>
+    <polygon points="256,232 280,256 256,280 232,256" fill="url(#flowGradD)"/>
+    <circle cx="358" cy="366" r="40" fill="url(#emGradD)"/>
+    <path d="M 340 366 L 353 379 L 378 353" fill="none" stroke="#052E22" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Wordmark + Tagline -->
+  <text x="196" y="88" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="60" font-weight="800" letter-spacing="-1.5" fill="#F8FAFC">Skill<tspan fill="url(#wordGradD)">Tune</tspan></text>
+  <text x="198" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13.5" font-weight="600" letter-spacing="1.8" fill="#94A3B8">LLM SKILL COMPILER · FSM · STATIC AUDIT · VERIFY</text>
+
+  <!-- Pipeline Badges -->
+  <g transform="translate(198, 140)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="600">
+    <rect x="0" y="0" width="76" height="26" rx="6" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+    <text x="38" y="17" text-anchor="middle" fill="#CBD5E1">PROSE</text>
+
+    <path d="M 86 13 H 106 M 101 8 L 106 13 L 101 18" fill="none" stroke="#475569" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="116" y="0" width="90" height="26" rx="6" fill="#082F49" stroke="#0284C7" stroke-width="1.2"/>
+    <text x="161" y="17" text-anchor="middle" fill="#38BDF8">HYBRID FSM</text>
+
+    <path d="M 216 13 H 236 M 231 8 L 236 13 L 231 18" fill="none" stroke="#475569" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <rect x="246" y="0" width="84" height="26" rx="6" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+    <text x="288" y="17" text-anchor="middle" fill="#34D399">EXIT 0</text>
+  </g>
+</svg>

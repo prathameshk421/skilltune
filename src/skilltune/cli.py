@@ -20,7 +20,7 @@ from skilltune.discovery import (
     is_prior_skilltune_output,
 )
 from skilltune.linter import lint_skill
-from skilltune.models import CompileResult, Profile, Severity
+from skilltune.models import CompileResult, OutputFormat, Profile, Severity
 from skilltune.optimizer import optimize_ir
 from skilltune.scaffold import init_skill, install_agent_skill
 from skilltune.security import audit_skill, run_validator_safely
@@ -49,6 +49,17 @@ _PROFILE_ALIASES = {
     "compact": Profile.COMPACT,
 }
 
+_FORMAT_ALIASES = {
+    "hybrid": OutputFormat.HYBRID_FSM,
+    "hybrid-fsm": OutputFormat.HYBRID_FSM,
+    "fsm": OutputFormat.HYBRID_FSM,
+    "md": OutputFormat.MARKDOWN,
+    "markdown": OutputFormat.MARKDOWN,
+    "xml": OutputFormat.XML,
+    "yaml": OutputFormat.YAML_FSM,
+    "yaml-fsm": OutputFormat.YAML_FSM,
+}
+
 
 def _style(text: str, ansi_code: str) -> str:
     if sys.stdout.isatty() and "NO_COLOR" not in os.environ:
@@ -64,6 +75,14 @@ def _parse_profile(raw: str) -> Profile:
     raise argparse.ArgumentTypeError(f"Unknown profile '{raw}'. Choose from: {choices}")
 
 
+def _parse_format(raw: str) -> OutputFormat:
+    key = raw.strip().lower()
+    if key in _FORMAT_ALIASES:
+        return _FORMAT_ALIASES[key]
+    choices = ", ".join(["hybrid-fsm", "markdown", "xml", "yaml-fsm"])
+    raise argparse.ArgumentTypeError(f"Unknown format '{raw}'. Choose from: {choices}")
+
+
 def _print_json(data: object) -> None:
     print(json.dumps(data, indent=2, ensure_ascii=False))
 
@@ -74,6 +93,7 @@ def _print_quickstart() -> None:
     print("Common tasks:")
     print("  skilltune ./my-skill             Compile a skill into ./my-skill.compiled")
     print("  skilltune ./my-skill -p small    Compile with tables and schemas for small models")
+    print("  skilltune ./my-skill -F markdown Emit Markdown instead of Hybrid-FSM (or xml, yaml)")
     print("  skilltune .claude/skills/        Compile every skill in a folder")
     print("  skilltune check                  Run lint and security checks on workspace skills")
     print("  skilltune init ./new-skill       Create a starter skill package and validator")
@@ -86,7 +106,7 @@ def _print_single_compile(res: CompileResult) -> None:
     diff = res.diff_report
     mode_tag = " [DRY-RUN]" if res.dry_run else ""
     ok_tag = _style("Compiled", "32")
-    print(f"{ok_tag}{mode_tag}: {res.source} -> {res.dest} (profile={res.profile})")
+    print(f"{ok_tag}{mode_tag}: {res.source} -> {res.dest} (profile={res.profile}, format={res.output_format})")
     if diff:
         print(
             f"  Tokens:       {diff.orig_tokens} -> {diff.compiled_tokens} "
@@ -120,6 +140,7 @@ def _print_single_compile(res: CompileResult) -> None:
 
 def _cmd_compile(args: argparse.Namespace) -> int:
     profile: Profile = args.profile
+    output_format: OutputFormat = args.output_format
     out_root = args.output if args.output is not None else default_output_path(args.source)
     auto_force = args.force or (args.output is None and is_prior_skilltune_output(out_root))
 
@@ -142,6 +163,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
                 source=child,
                 dest=c_dest,
                 profile=profile,
+                output_format=output_format,
                 offload_lines=args.offload_lines,
                 offload_tokens=args.offload_tokens,
                 max_frontmatter_tokens=args.max_frontmatter_tokens,
@@ -161,6 +183,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
             "source": str(args.source),
             "dest": str(out_root),
             "profile": profile.value,
+            "output_format": output_format.value,
             "passed": all_ok,
             "results": [r.to_dict() for r in results],
         }
@@ -203,6 +226,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         source=args.source,
         dest=out_root,
         profile=profile,
+        output_format=output_format,
         offload_lines=args.offload_lines,
         offload_tokens=args.offload_tokens,
         max_frontmatter_tokens=args.max_frontmatter_tokens,
@@ -525,6 +549,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=_parse_profile,
         default=Profile.HYBRID_FSM,
         metavar="{fsm,small,compact}",
+    )
+    p_comp.add_argument(
+        "-F",
+        "--format",
+        dest="output_format",
+        type=_parse_format,
+        default=OutputFormat.HYBRID_FSM,
+        metavar="{hybrid,markdown,xml,yaml}",
+        help="Target compiled skill format (default: hybrid-fsm).",
     )
     p_comp.add_argument("--offload-lines", type=int, default=20)
     p_comp.add_argument("--offload-tokens", type=int, default=260)

@@ -14,7 +14,7 @@ from skilltune.discovery import (
     is_prior_skilltune_output,
 )
 from skilltune.linter import lint_skill
-from skilltune.models import Profile
+from skilltune.models import OutputFormat, Profile
 from skilltune.scaffold import init_skill, install_agent_skill
 from skilltune.security import audit_skill
 
@@ -33,6 +33,25 @@ def _resolve_profile(raw: str) -> Profile:
         "compact": Profile.COMPACT,
     }
     return mapping.get(choice, Profile.SMALL_MODEL)
+
+
+def _resolve_format(raw: str) -> OutputFormat:
+    choice = raw.strip().lower()
+    mapping = {
+        "": OutputFormat.HYBRID_FSM,
+        "1": OutputFormat.HYBRID_FSM,
+        "hybrid": OutputFormat.HYBRID_FSM,
+        "hybrid-fsm": OutputFormat.HYBRID_FSM,
+        "2": OutputFormat.MARKDOWN,
+        "md": OutputFormat.MARKDOWN,
+        "markdown": OutputFormat.MARKDOWN,
+        "3": OutputFormat.XML,
+        "xml": OutputFormat.XML,
+        "4": OutputFormat.YAML_FSM,
+        "yaml": OutputFormat.YAML_FSM,
+        "yaml-fsm": OutputFormat.YAML_FSM,
+    }
+    return mapping.get(choice, OutputFormat.HYBRID_FSM)
 
 
 def _pick_targets(
@@ -98,6 +117,10 @@ def run_wizard(
                         "Profile: 1) fsm  2) small [recommended]  3) compact [default 2]: "
                     )
                     profile = _resolve_profile(prof_raw)
+                    fmt_raw = input_fn(
+                        "Format: 1) hybrid-fsm [default]  2) markdown  3) xml  4) yaml-fsm [default 1]: "
+                    )
+                    output_format = _resolve_format(fmt_raw)
                     for tgt in targets:
                         dest = default_output_path(tgt)
                         eff_force = is_prior_skilltune_output(dest)
@@ -105,12 +128,24 @@ def run_wizard(
                             for child in discover_skills(tgt):
                                 c_dest = dest / child.name
                                 c_force = eff_force or is_prior_skilltune_output(c_dest)
-                                res = compile_skill(child, c_dest, profile=profile, force=c_force)
+                                res = compile_skill(
+                                    child,
+                                    c_dest,
+                                    profile=profile,
+                                    output_format=output_format,
+                                    force=c_force,
+                                )
                                 tok = res.diff_report
                                 delta = f"{tok.token_reduction_pct:+.1f}%" if tok else ""
                                 print_fn(f"[OK] {child.name} -> {c_dest} ({delta})")
                         else:
-                            res = compile_skill(tgt, dest, profile=profile, force=eff_force)
+                            res = compile_skill(
+                                tgt,
+                                dest,
+                                profile=profile,
+                                output_format=output_format,
+                                force=eff_force,
+                            )
                             tok = res.diff_report
                             delta = f"{tok.token_reduction_pct:+.1f}%" if tok else ""
                             print_fn(f"[OK] {tgt} -> {dest} ({delta})")

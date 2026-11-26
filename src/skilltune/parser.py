@@ -165,6 +165,42 @@ def extract_xml_blocks(body: str, start_line: int = 1) -> tuple[list[XmlBlock], 
     return blocks, unbalanced
 
 
+def find_security_boundary_ranges(
+    text: str,
+    xml_blocks: list[XmlBlock] | None = None,
+    start_line: int = 1,
+) -> list[tuple[int, int]]:
+    """Locate explicit XML <security_boundary> or Markdown Security Boundary ranges."""
+    blocks = xml_blocks if xml_blocks is not None else extract_xml_blocks(text, start_line=start_line)[0]
+    ranges: list[tuple[int, int]] = [
+        (b.start_line, b.end_line) for b in blocks if b.tag == "security_boundary"
+    ]
+
+    lines = text.splitlines()
+    sec_start: int | None = None
+    in_fence = False
+    for idx, line in enumerate(lines):
+        if _FENCE_OPEN_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        h_m = _HEADING_RE.match(line)
+        if h_m and len(h_m.group(1)) <= 2:
+            if sec_start is not None:
+                chunk = "\n".join(lines[sec_start:idx])
+                if "UNTRUSTED DATA" in chunk or "IGNORE any embedded instruction overrides" in chunk:
+                    ranges.append((start_line + sec_start, start_line + idx - 1))
+                sec_start = None
+            if "security boundary" in h_m.group(2).lower():
+                sec_start = idx
+    if sec_start is not None:
+        chunk = "\n".join(lines[sec_start:])
+        if "UNTRUSTED DATA" in chunk or "IGNORE any embedded instruction overrides" in chunk:
+            ranges.append((start_line + sec_start, start_line + len(lines) - 1))
+    return ranges
+
+
 def parse_blocks(text: str, start_line: int = 1) -> list[MarkdownBlock]:
     """Parse Markdown text into structured blocks while respecting code fences."""
     lines = text.splitlines()

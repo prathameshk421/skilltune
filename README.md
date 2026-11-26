@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg" />
+    <img src="docs/assets/banner-light.svg" alt="SkillTune — LLM Skill Compiler &amp; Package Utility" width="680" />
+  </picture>
+</p>
+
 # SkillTune (`skilltune`) — LLM Skill Compiler & Package Utility
 
 **Purpose:** Compile prose `SKILL.md` files into verified hybrid skill packages.  
@@ -173,6 +181,24 @@ The menu detects skills in the current folder. Select a number to compile, check
 | `small-model` | `small` | `<= 80` frontmatter tokens | Adds decision tables and JSON schema blocks. Keeps inline rules. |
 | `compact` | `compact` | `<= 75` frontmatter tokens | Aggressive offload at `12` lines (`<= 4` bullets per state). |
 
+### Output Formats (`-F` / `--format`)
+
+| Format | Alias | Default | Emitted Structure |
+| :--- | :---: | :---: | :--- |
+| `hybrid-fsm` | `hybrid`, `fsm` | **Yes** | XML boundary/state tags + Mermaid FSM flowchart + Markdown rules |
+| `markdown` | `md` | No | Pure Markdown (`## Security Boundary`, `## Workflow`, numbered steps, `## Verification Gate`) |
+| `xml` | `xml` | No | Strict XML tags (`<security_boundary>`, `<workflow>`, `<state>`, `<verification_gate>`) |
+| `yaml-fsm` | `yaml` | No | YAML workflow state table + Markdown rules and verification gate |
+
+Example format selection:
+
+```bash
+skilltune ./my-skill                    # Default: hybrid-fsm
+skilltune ./my-skill -F markdown        # Pure Markdown output
+skilltune ./my-skill -F xml -p small    # Pure XML for small models
+skilltune ./my-skill -F yaml-fsm        # YAML state machine output
+```
+
 ---
 
 ## 5. Compiled Package Structure
@@ -225,6 +251,22 @@ Run the offline grader manually:
 ```bash
 python3 -m evals.runner
 ```
+
+### Real-Life Runnable Project Benchmark (`evals/real_projects.py`)
+
+27 live executions (`3` small models: `gem38low`, `ds41none`, `glm53low` × `3` runnable codebases × `3` skill formats) graded by executing `pytest`, `bun build` + `bun run` runtime concurrency/auth/render probes, and Python FastMCP/XML checks:
+
+| Runnable Project & Public Skill | Raw Markdown (`raw_md`) | Compiled Markdown (`-F markdown -p small`) | Hybrid-FSM Default (`-F hybrid-fsm -p small`) | Prompt Token Savings |
+| :--- | :---: | :---: | :---: | :---: |
+| **1. Billing Bugfix** (`systematic-debugging`, Python + `pytest`) | `30 / 30` (`100.0%`) · `2,492` tok | **`30 / 30` (`100.0%`)** · `1,123` tok | **`30 / 30` (`100.0%`)** · `1,264` tok | **-54.9% / -49.3%** |
+| **2. Next.js Dashboard** (`react-best-practices`, TSX + `bun build/run`) | `27 / 30` (`90.0%`) · `1,913` tok | **`30 / 30` (`100.0%`)** · `846` tok | **`30 / 30` (`100.0%`)** · `967` tok | **-55.8% / -49.5%** |
+| **3. TrackForge MCP Server** (`mcp-builder`, Python FastMCP + XML) | `27 / 30` (`90.0%`) · `2,902` tok | `26 / 30` (`86.7%`) · `2,081` tok | `22 / 30` (`73.3%`) · `2,214` tok | **-28.3% / -23.7%** |
+| **All 27 Live Runs (Avg Report Tokens)** | `84 / 90` (`93.3%`, `1,293` doc tok) | **`86 / 90` (`95.6%`, `967` doc tok)** | `82 / 90` (`91.1%`, `965` doc tok) | **-44.6% / -39.2%** |
+
+**Key findings from live execution:**
+- Across all 27 live runs, **`-F markdown -p small`** reached **`86 / 90` (`95.6%`)** overall, ahead of unmodified Raw Markdown (`84 / 90`, `93.3%`), while cutting prompt tokens by **`-44.6%`** and report tokens by **`-25.2%`**.
+- On **Next.js Dashboard**, both compiled formats hit **`30 / 30` (`100.0%`)** across all 3 small models while cutting prompt tokens in half (`-49.5%` to `-55.8%`). Under raw Markdown, two models missed `bundle-barrel-imports`.
+- On **TrackForge MCP Server**, preserving single-hop `./reference/*.md` links inline raised `-F markdown -p small` from `70.0%` to **`86.7%`** (`10/10` on both `gem38low` and `ds41none`) and lifted `ds41none` under `-F hybrid-fsm` to **`10/10`** (`30/30` across all 3 projects).
 
 ---
 

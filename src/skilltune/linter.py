@@ -13,6 +13,7 @@ from skilltune.parser import (
     extract_markdown_links,
     extract_script_invocations,
     extract_xml_blocks,
+    find_security_boundary_ranges,
     parse_markdown,
 )
 from skilltune.security import (
@@ -164,7 +165,9 @@ def lint_skill_text(
     for xb in xml_blocks:
         xml_by_tag.setdefault(xb.tag, []).append(xb)
 
-    if _UNTRUSTED_HINT_RE.search(body) and "security_boundary" not in xml_by_tag:
+    if _UNTRUSTED_HINT_RE.search(body) and not find_security_boundary_ranges(
+        body, xml_blocks=xml_blocks, start_line=body_start
+    ):
         findings.append(
             Finding(
                 code="LINT_MISSING_SECURITY_BOUNDARY",

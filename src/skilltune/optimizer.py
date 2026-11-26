@@ -30,6 +30,31 @@ _SECONDARY_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_LOCAL_COMPANION_LINK_RE = re.compile(
+    r"\[[^\]]+\]\(((?:\./)?(?:reference|references|rules|docs|guides|examples)/[^)\s#]+\.md)(?:#[^)\s]*)?\)"
+)
+
+
+def _extract_local_companion_paths(text: str) -> list[str]:
+    """Return unique normalized relative companion .md paths linked from Markdown text."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for m in _LOCAL_COMPANION_LINK_RE.finditer(text):
+        rel = m.group(1).lstrip("./")
+        if rel not in seen:
+            seen.add(rel)
+            out.append(rel)
+    return out
+
+
+def _rebase_offloaded_links(content: str) -> str:
+    """Rebase root-relative ./reference/ links inside offloaded references/<file>.md."""
+    return re.sub(
+        r"\]\(\./((?:reference|rules|docs|guides|examples)/[^)\s]+)\)",
+        r"](../\1)",
+        content,
+    )
+
 
 def _full_section_text(sec: Section) -> str:
     """Recursively assemble full Markdown text of ``sec`` including its children."""
@@ -92,6 +117,15 @@ def _is_offload_candidate(
     line_count = len(full_text.splitlines())
     tok_count = estimate_tokens(full_text)
 
+    # Preserve single-hop progressive disclosure: never double-offload an index/workflow
+    # section that already links to local companion .md files unless it is massive.
+    companion_links = _extract_local_companion_paths(full_text)
+    if companion_links and not _has_large_table(sec):
+        if len(companion_links) >= 2 and tok_count < max(offload_tokens * 3, 750):
+            return False
+        if tok_count < max(offload_tokens * 2, 550):
+            return False
+
     if sec.role == "appendix" and tok_count >= max(65, offload_tokens // 3):
         return True
 
@@ -108,7 +142,9 @@ def _is_offload_candidate(
     if (line_count >= offload_lines or tok_count >= offload_tokens) and not (
         _HIGH_CRITICALITY_RE.search(sec.title)
     ):
-        if tok_count >= offload_tokens or line_count >= int(offload_lines * 1.4):
+        if tok_count >= offload_tokens or (
+            line_count >= int(offload_lines * 1.4) and tok_count >= int(offload_tokens * 0.85)
+        ):
             return True
 
     return False
@@ -147,7 +183,7 @@ def _collect_offloads(
     for sec in effective:
         if _is_offload_candidate(sec, offload_lines=offload_lines, offload_tokens=offload_tokens):
             fname = _clean_ref_filename(sec.title, used_names)
-            full_content = f"# {sec.title}\n\n{_full_section_text(sec)}".strip()
+            full_content = _rebase_offloaded_links(f"# {sec.title}\n\n{_full_section_text(sec)}".strip())
             offloads.append(
                 OffloadedReference(
                     filename=fname,
@@ -164,7 +200,7 @@ def _collect_offloads(
         for ch in sec.children:
             if _is_offload_candidate(ch, offload_lines=offload_lines, offload_tokens=offload_tokens):
                 fname = _clean_ref_filename(ch.title, used_names)
-                full_content = f"# {ch.title}\n\n{_full_section_text(ch)}".strip()
+                full_content = _rebase_offloaded_links(f"# {ch.title}\n\n{_full_section_text(ch)}".strip())
                 offloads.append(
                     OffloadedReference(
                         filename=fname,

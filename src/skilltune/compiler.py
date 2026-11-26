@@ -9,7 +9,7 @@ from pathlib import Path
 from skilltune.analyzer import analyze_skill
 from skilltune.emitter import emit_skill_md
 from skilltune.linter import lint_skill, lint_skill_text
-from skilltune.models import CompileResult, DiffReport, Profile, SkillIR
+from skilltune.models import CompileResult, DiffReport, OutputFormat, Profile, SkillIR
 from skilltune.optimizer import optimize_ir
 from skilltune.parser import extract_script_invocations
 from skilltune.security import (
@@ -194,6 +194,7 @@ def compile_skill(
     dest: Path,
     *,
     profile: Profile = Profile.HYBRID_FSM,
+    output_format: OutputFormat = OutputFormat.HYBRID_FSM,
     offload_lines: int = 20,
     offload_tokens: int = 260,
     max_frontmatter_tokens: int = 85,
@@ -207,6 +208,7 @@ def compile_skill(
         validate_output_dir(source, dest, force=force)
 
     ir = analyze_skill(source, profile=profile)
+    ir.output_format = output_format
     optimize_ir(
         ir,
         offload_lines=offload_lines,
@@ -218,7 +220,11 @@ def compile_skill(
     if is_dir and (src_root / "scripts" / "validate.py").exists():
         validator_rel = "scripts/skilltune_validate.py"
 
-    compiled_md = emit_skill_md(ir, validator_rel_path=validator_rel)
+    compiled_md = emit_skill_md(
+        ir,
+        validator_rel_path=validator_rel,
+        output_format=output_format,
+    )
     validator_code = generate_validator_script(ir)
 
     if dry_run:
@@ -251,6 +257,7 @@ def compile_skill(
             source=str(source),
             dest=str(dest),
             profile=profile.value,
+            output_format=output_format.value,
             dry_run=True,
             skill_md_path=str(dest / "SKILL.md"),
             validator_path=str(dest / validator_rel),
@@ -311,6 +318,7 @@ def compile_skill(
         source=str(source),
         dest=str(dest),
         profile=profile.value,
+        output_format=output_format.value,
         dry_run=False,
         skill_md_path=str(skill_dest),
         validator_path=str(val_dest),

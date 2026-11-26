@@ -192,8 +192,8 @@ def test_init_and_install_skill_pass_zero_errors_warnings_and_security(tmp_path:
 def test_wizard_scripted_flows_and_eof_exit(tmp_path: Path) -> None:
     shutil.copytree(FIXTURES / "multi_mode_skill", tmp_path / "demo-skill")
 
-    # Flow 1: init (3), check (2), compile (1), quit (6)
-    answers = iter(["3", "wizard-made", "2", "1", "1", "1", "2", "6"])
+    # Flow 1: init (3), check (2), compile (1 -> small, hybrid-fsm), quit (6)
+    answers = iter(["3", "wizard-made", "2", "1", "1", "1", "2", "1", "6"])
     logs: list[str] = []
     rc = run_wizard(tmp_path, input_fn=lambda _p: next(answers), print_fn=logs.append)
     assert rc == 0

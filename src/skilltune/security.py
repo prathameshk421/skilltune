@@ -12,7 +12,11 @@ from pathlib import Path
 
 from skilltune.frontmatter import _DANGEROUS_YAML_TAG_RE, parse_frontmatter
 from skilltune.models import AuditReport, Finding, Severity
-from skilltune.parser import extract_markdown_links, extract_xml_blocks
+from skilltune.parser import (
+    extract_markdown_links,
+    extract_xml_blocks,
+    find_security_boundary_ranges,
+)
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 
@@ -542,7 +546,7 @@ def _scan_markdown_text(
             )
 
     xml_blocks, _ = extract_xml_blocks(text)
-    boundary_ranges = [(b.start_line, b.end_line) for b in xml_blocks if b.tag == "security_boundary"]
+    boundary_ranges = find_security_boundary_ranges(text, xml_blocks=xml_blocks)
 
     if check_boundary and not boundary_ranges and _UNTRUSTED_SURFACE_RE.search(text):
         findings.append(

@@ -26,6 +26,15 @@ class Profile(str, Enum):
     COMPACT = "compact"
 
 
+class OutputFormat(str, Enum):
+    """Compiled SKILL.md serialization format."""
+
+    HYBRID_FSM = "hybrid-fsm"
+    MARKDOWN = "markdown"
+    XML = "xml"
+    YAML_FSM = "yaml-fsm"
+
+
 @dataclass
 class Frontmatter:
     """Parsed YAML frontmatter metadata."""
@@ -269,6 +278,7 @@ class SkillIR:
     raw_tokens: int = 0
     instruction_count: int = 0
     profile: Profile = Profile.HYBRID_FSM
+    output_format: OutputFormat = OutputFormat.HYBRID_FSM
     sections: list[Section] = field(default_factory=list)
     raw_text: str = ""
 
@@ -292,6 +302,7 @@ class SkillIR:
             "raw_tokens": self.raw_tokens,
             "instruction_count": self.instruction_count,
             "profile": self.profile.value,
+            "output_format": self.output_format.value,
         }
 
 
@@ -425,6 +436,7 @@ class CompileResult:
     dry_run: bool
     skill_md_path: str
     validator_path: str
+    output_format: str = "hybrid-fsm"
     written_files: list[str] = field(default_factory=list)
     offloaded_files: list[str] = field(default_factory=list)
     copied_scripts: list[str] = field(default_factory=list)
@@ -438,6 +450,7 @@ class CompileResult:
             "source": self.source,
             "dest": self.dest,
             "profile": self.profile,
+            "output_format": self.output_format,
             "dry_run": self.dry_run,
             "skill_md_path": self.skill_md_path,
             "validator_path": self.validator_path,

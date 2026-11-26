@@ -487,3 +487,49 @@ description: Test preserving non-standard companion asset directories.
     assert (dest / "rules" / "async-parallel.md").is_file()
     lint_report = lint_skill(dest)
     assert lint_report.error_count == 0
+
+
+def test_multifile_index_skill_preserves_single_hop_links_and_short_rules(tmp_path: Path) -> None:
+    src = tmp_path / "index_skill"
+    (src / "reference").mkdir(parents=True)
+    (src / "reference" / "python_guide.md").write_text("# Python Guide\nUse FastMCP.\n", encoding="utf-8")
+    (src / "reference" / "best_practices.md").write_text("# Best Practices\nPrefix tools.\n", encoding="utf-8")
+    (src / "SKILL.md").write_text(
+        """---
+name: index-skill
+description: Build MCP servers using Python FastMCP or TypeScript with evaluations.
+---
+
+# Guide
+
+## Phase 1: Implementation
+
+### 1.1 Project Setup
+See language guides:
+- [TypeScript Guide](./reference/best_practices.md) - Naming and pagination
+- [Python Guide](./reference/python_guide.md) - FastMCP patterns and Pydantic
+
+### 1.2 Implement Tools
+
+For each tool:
+
+**Input Schema:**
+- Use Pydantic (Python)
+- Include constraints and clear descriptions
+
+**Annotations:**
+- `readOnlyHint`: true/false
+- `destructiveHint`: true/false
+- `idempotentHint`: true/false
+- `openWorldHint`: true/false
+""",
+        encoding="utf-8",
+    )
+    dest = tmp_path / "compiled_index"
+    compile_skill(src, dest, profile=Profile.SMALL_MODEL)
+    compiled_md = (dest / "SKILL.md").read_text(encoding="utf-8")
+    assert "./reference/python_guide.md" in compiled_md
+    assert "./reference/best_practices.md" in compiled_md
+    assert "Pydantic" in compiled_md
+    assert "readOnlyHint" in compiled_md
+    assert lint_skill(dest).error_count == 0

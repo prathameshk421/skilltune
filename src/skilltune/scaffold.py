@@ -109,7 +109,8 @@ flowchart TD
 </state>
 
 <state id="C1">
-- Run `skilltune <path> -p small` for smaller/flash models, or `skilltune <path>` for default profile.
+- Run `skilltune <path> -p small` for smaller/flash models; pass `-F markdown`, `-F xml`,
+  or `-F yaml` to switch from default `hybrid-fsm`.
 - For a folder containing multiple skills, pass the folder directly: `skilltune .claude/skills/`.
 - Read the compiled `SKILL.md` token delta and `scripts/validate.py` path from output.
 </state>

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-26
+
+### Added
+- Selectable output formats via `-F` / `--format` across CLI, API (`OutputFormat`), and interactive wizard: `hybrid-fsm` (default), `markdown`, `xml`, and `yaml-fsm`.
+- Format-aware security boundary detection in parser, linter, and security auditor so all four output formats pass `skilltune check` with zero false positives.
+- SVG brand kit (`docs/assets/logo.svg`, `docs/assets/banner-dark.svg`, `docs/assets/banner-light.svg`) with automatic light/dark `<picture>` header in `README.md`.
+- Real-life runnable 3-project benchmark suite (`evals/real_projects.py`, `tests/test_real_projects.py`) grading live `pytest`, `bun build` + `bun run` concurrency/auth/render probes, and Python FastMCP/XML checks across `raw_md`, `compiled_md`, and `compiled_hybrid`.
+
+### Fixed
+- Preserved single-hop local companion `.md` links (`./reference/*.md`, `rules/*.md`, etc.) inline in `SKILL.md` instead of double-offloading index sections behind a second hop, and rebased relative links when large sections are offloaded.
+- Prevented short, high-density implementation subsections (such as tool schema/annotation lists) from being stripped by line-count offloading alone.
+
 ## [0.2.0] - 2026-11-26
 
 ### Changed

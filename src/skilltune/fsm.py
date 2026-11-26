@@ -46,6 +46,9 @@ def sanitize_mermaid_label(text: str, max_len: int = 44) -> str:
 
 
 _SCRIPT_PATH_RE = re.compile(r"\b(scripts/[A-Za-z0-9_.-]+\.(?:py|sh))\b")
+_COMPANION_LINK_RE = re.compile(
+    r"\[[^\]]+\]\(((?:\./)?(?:reference|references|rules|docs|guides|examples)/[^)\s#]+\.md(?:#[^)\s]*)?)\)"
+)
 _BOLD_LABEL_RE = re.compile(r"^\*\*[^*]{2,80}\*\*")
 _PHASE_CHILD_RE = re.compile(r"^(?:phase|step|stage)\s+\d+\b|^\d+\.\s", re.IGNORECASE)
 _WORKFLOW_CONTAINER_RE = re.compile(r"\b(?:workflow|process|pipeline|phases)\b", re.IGNORECASE)
@@ -85,6 +88,7 @@ def unwrap_container_sections(sections: list[Section]) -> list[Section]:
 def _extract_raw_bullets(raw_text: str, limit: int) -> list[str]:
     bullets: list[str] = []
     fenced_script_cmds: list[tuple[str, str]] = []
+    companion_link_items: list[tuple[str, str]] = []
     in_fence = False
     for line in raw_text.splitlines():
         ls = line.strip()
@@ -99,6 +103,9 @@ def _extract_raw_bullets(raw_text: str, limit: int) -> list[str]:
         if not ls or ls.startswith("|"):
             continue
         m_item = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", ls)
+        text_cand = m_item.group(1).strip() if m_item else ls
+        for m_lk in _COMPANION_LINK_RE.finditer(text_cand):
+            companion_link_items.append((m_lk.group(1), text_cand))
         if m_item:
             if len(bullets) < limit:
                 bullets.append(m_item.group(1).strip())
@@ -122,6 +129,22 @@ def _extract_raw_bullets(raw_text: str, limit: int) -> list[str]:
                     bullets[idx] = note
                     break
         joined_lower += "\n" + note.lower()
+
+    seen_links: set[str] = set()
+    for link_path, link_line in companion_link_items:
+        norm = link_path.lstrip("./").split("#", 1)[0].lower()
+        if norm in seen_links or norm in joined_lower:
+            continue
+        seen_links.add(norm)
+        if len(bullets) < limit:
+            bullets.append(link_line)
+        elif bullets:
+            for idx in range(len(bullets) - 1, -1, -1):
+                low = bullets[idx].lower()
+                if "scripts/" not in low and not _COMPANION_LINK_RE.search(bullets[idx]):
+                    bullets[idx] = link_line
+                    break
+        joined_lower += "\n" + link_line.lower()
     return bullets[:limit]
 
 

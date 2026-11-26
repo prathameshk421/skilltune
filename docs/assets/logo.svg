@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="SkillTune Logo">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#111C33"/>
+    </linearGradient>
+    <radialGradient id="glowGrad" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.18"/>
+      <stop offset="65%" stop-color="#10B981" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="flowGrad" x1="140" y1="130" x2="372" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="50%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Squircle Badge -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgGrad)" stroke="#1E293B" stroke-width="4"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glowGrad)"/>
+
+  <!-- Three Precision Horizontal Tuning Rails -->
+  <line x1="92" y1="146" x2="420" y2="146" stroke="#24324B" stroke-width="22" stroke-linecap="round"/>
+  <line x1="92" y1="256" x2="420" y2="256" stroke="#24324B" stroke-width="22" stroke-linecap="round"/>
+  <line x1="92" y1="366" x2="420" y2="366" stroke="#24324B" stroke-width="22" stroke-linecap="round"/>
+
+  <!-- Directed FSM Compiler S-Path -->
+  <path d="M 190 146 H 224 Q 256 146 256 178 V 200" fill="none" stroke="url(#flowGrad)" stroke-width="22" stroke-linecap="round"/>
+  <path d="M 256 312 V 334 Q 256 366 288 366 H 316" fill="none" stroke="url(#flowGrad)" stroke-width="22" stroke-linecap="round"/>
+
+  <!-- Input Prose Ring Node (Top-Left) -->
+  <circle cx="154" cy="146" r="35" fill="#0B1120" stroke="#22D3EE" stroke-width="18"/>
+  <circle cx="154" cy="146" r="11" fill="#22D3EE"/>
+
+  <!-- Center FSM Decision Diamond -->
+  <polygon points="256,196 316,256 256,316 196,256" fill="#0F172A" stroke="url(#flowGrad)" stroke-width="18" stroke-linejoin="round"/>
+  <polygon points="256,232 280,256 256,280 232,256" fill="url(#flowGrad)"/>
+
+  <!-- Verified Terminal Node (Bottom-Right) -->
+  <circle cx="358" cy="366" r="40" fill="url(#emeraldGrad)"/>
+  <path d="M 340 366 L 353 379 L 378 353" fill="none" stroke="#052E22" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
