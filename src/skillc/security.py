@@ -142,15 +142,22 @@ def safe_read_text(path: Path, root: Path | None = None, max_bytes: int = MAX_FI
 
 def validate_output_dir(src: Path, dest: Path, force: bool = False) -> None:
     """Prevent in-place compilation, overlapping paths, or accidental clobbering."""
-    src_root = (src.parent if src.is_file() else src).resolve()
+    src_resolved = src.resolve()
     dest_resolved = dest.resolve()
 
-    if dest_resolved == src_root:
-        raise ValueError("Refusing in-place compilation: output directory matches source directory")
-    if dest_resolved.is_relative_to(src_root):
-        raise ValueError("Refusing compilation: output directory cannot be inside source directory")
-    if src_root.is_relative_to(dest_resolved):
-        raise ValueError("Refusing compilation: source directory cannot be inside output directory")
+    if src.is_file() and src.name != "SKILL.md":
+        if dest_resolved == src.parent.resolve() or dest_resolved == src_resolved:
+            raise ValueError("Refusing in-place compilation: output directory matches source directory")
+        if src_resolved.is_relative_to(dest_resolved):
+            raise ValueError("Refusing compilation: source file cannot be inside output directory")
+    else:
+        src_root = (src.parent if src.is_file() else src).resolve()
+        if dest_resolved == src_root:
+            raise ValueError("Refusing in-place compilation: output directory matches source directory")
+        if dest_resolved.is_relative_to(src_root):
+            raise ValueError("Refusing compilation: output directory cannot be inside source directory")
+        if src_root.is_relative_to(dest_resolved):
+            raise ValueError("Refusing compilation: source directory cannot be inside output directory")
 
     if dest_resolved.exists():
         if not dest_resolved.is_dir():

@@ -4,33 +4,209 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 from skillc.analyzer import analyze_skill
 from skillc.compiler import compile_skill, diff_skills, validate_output
+from skillc.discovery import (
+    auto_discover_workspace_skills,
+    default_output_path,
+    discover_skills,
+    is_multi_skill_dir,
+    is_prior_skillc_output,
+)
 from skillc.linter import lint_skill
-from skillc.models import Profile, Severity
+from skillc.models import CompileResult, Profile, Severity
 from skillc.optimizer import optimize_ir
+from skillc.scaffold import init_skill, install_agent_skill
 from skillc.security import audit_skill, run_validator_safely
+from skillc.wizard import run_wizard
+
+_KNOWN_COMMANDS = frozenset(
+    {
+        "compile",
+        "check",
+        "lint",
+        "audit",
+        "validate",
+        "inspect",
+        "diff",
+        "init",
+        "install-skill",
+        "menu",
+    }
+)
+
+_PROFILE_ALIASES = {
+    "fsm": Profile.HYBRID_FSM,
+    "hybrid-fsm": Profile.HYBRID_FSM,
+    "small": Profile.SMALL_MODEL,
+    "small-model": Profile.SMALL_MODEL,
+    "compact": Profile.COMPACT,
+}
+
+
+def _style(text: str, ansi_code: str) -> str:
+    if sys.stdout.isatty() and "NO_COLOR" not in os.environ:
+        return f"\033[{ansi_code}m{text}\033[0m"
+    return text
+
+
+def _parse_profile(raw: str) -> Profile:
+    key = raw.strip().lower()
+    if key in _PROFILE_ALIASES:
+        return _PROFILE_ALIASES[key]
+    choices = ", ".join(["fsm", "small", "compact", "hybrid-fsm", "small-model"])
+    raise argparse.ArgumentTypeError(f"Unknown profile '{raw}'. Choose from: {choices}")
 
 
 def _print_json(data: object) -> None:
     print(json.dumps(data, indent=2, ensure_ascii=False))
 
 
+def _print_quickstart() -> None:
+    print("skillc - Compile and verify LLM skills")
+    print("")
+    print("Common tasks:")
+    print("  skillc ./my-skill             Compile a skill into ./my-skill.compiled")
+    print("  skillc ./my-skill -p small    Compile with tables and schemas for small models")
+    print("  skillc .claude/skills/        Compile every skill in a folder")
+    print("  skillc check                  Run lint and security checks on workspace skills")
+    print("  skillc init ./new-skill       Create a starter skill package and validator")
+    print("  skillc install-skill          Install skillc instructions for your coding agent")
+    print("  skillc menu                   Open interactive menu")
+    print("  skillc --help                 Show all commands and flags")
+
+
+def _print_single_compile(res: CompileResult) -> None:
+    diff = res.diff_report
+    mode_tag = " [DRY-RUN]" if res.dry_run else ""
+    ok_tag = _style("Compiled", "32")
+    print(f"{ok_tag}{mode_tag}: {res.source} -> {res.dest} (profile={res.profile})")
+    if diff:
+        print(
+            f"  Tokens:       {diff.orig_tokens} -> {diff.compiled_tokens} "
+            f"({diff.token_reduction_pct:+.1f}% reduction)"
+        )
+        print(
+            f"  Frontmatter:  {diff.orig_frontmatter_tokens} -> {diff.compiled_frontmatter_tokens} tokens"
+        )
+        print(
+            f"  Instructions: {diff.orig_instructions} -> {diff.compiled_instructions}"
+        )
+        print(f"  Constraints:  {diff.constraints_preserved_pct:.1f}% preserved")
+    if res.offloaded_files:
+        print(f"  Offloaded:    {', '.join(res.offloaded_files)}")
+    if res.skipped_runtime_files:
+        print(f"  Skipped PII:  {', '.join(res.skipped_runtime_files)}")
+    print(f"  Validator:    {res.validator_path}")
+    if res.lint_report:
+        print(
+            f"  Lint:         {res.lint_report.error_count} errors, "
+            f"{res.lint_report.warning_count} warnings"
+        )
+    if res.audit_report:
+        print(
+            f"  Security:     {res.audit_report.critical_count} critical, "
+            f"{res.audit_report.high_count} high, {len(res.audit_report.findings)} total"
+        )
+    if not res.dry_run:
+        print(f"  Next:         skillc validate {res.dest} <output_file>")
+
+
 def _cmd_compile(args: argparse.Namespace) -> int:
-    profile = Profile(args.profile)
+    profile: Profile = args.profile
+    out_root = args.output if args.output is not None else default_output_path(args.source)
+    auto_force = args.force or (args.output is None and is_prior_skillc_output(out_root))
+
+    if is_multi_skill_dir(args.source):
+        if (
+            not args.dry_run
+            and out_root.exists()
+            and not auto_force
+            and any(out_root.iterdir())
+        ):
+            raise ValueError(
+                f"Output directory '{out_root}' is not empty (pass --force to overwrite)"
+            )
+        children = discover_skills(args.source)
+        results: list[CompileResult] = []
+        for child in children:
+            c_dest = out_root / child.name
+            c_force = args.force or auto_force or is_prior_skillc_output(c_dest)
+            res = compile_skill(
+                source=child,
+                dest=c_dest,
+                profile=profile,
+                offload_lines=args.offload_lines,
+                offload_tokens=args.offload_tokens,
+                max_frontmatter_tokens=args.max_frontmatter_tokens,
+                copy_runtime=args.copy_runtime,
+                force=c_force,
+                dry_run=args.dry_run,
+            )
+            results.append(res)
+
+        all_ok = all(
+            (not r.lint_report or r.lint_report.passed)
+            and (not r.audit_report or r.audit_report.passed)
+            for r in results
+        )
+        payload = {
+            "batch": True,
+            "source": str(args.source),
+            "dest": str(out_root),
+            "profile": profile.value,
+            "passed": all_ok,
+            "results": [r.to_dict() for r in results],
+        }
+        if args.report:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+        if args.as_json:
+            _print_json(payload)
+        else:
+            mode_tag = " [DRY-RUN]" if args.dry_run else ""
+            print(
+                f"Batch compiled{mode_tag}: {len(results)} skills from {args.source} -> {out_root} "
+                f"(profile={profile.value})"
+            )
+            for r in results:
+                d = r.diff_report
+                tok_str = (
+                    f"{d.orig_tokens}->{d.compiled_tokens} ({d.token_reduction_pct:+.1f}%)"
+                    if d
+                    else ""
+                )
+                lint_str = (
+                    f"{r.lint_report.error_count}E/{r.lint_report.warning_count}W"
+                    if r.lint_report
+                    else ""
+                )
+                sec_str = (
+                    f"{r.audit_report.critical_count}C/{r.audit_report.high_count}H"
+                    if r.audit_report
+                    else ""
+                )
+                name = Path(r.source).name
+                print(f"  - {name}: {tok_str} | lint {lint_str} | sec {sec_str} -> {r.dest}")
+            if not args.dry_run:
+                print(f"  Next: skillc check {out_root}")
+        return 0 if all_ok else 1
+
     res = compile_skill(
         source=args.source,
-        dest=args.output,
+        dest=out_root,
         profile=profile,
         offload_lines=args.offload_lines,
         offload_tokens=args.offload_tokens,
         max_frontmatter_tokens=args.max_frontmatter_tokens,
         copy_runtime=args.copy_runtime,
-        force=args.force,
+        force=auto_force,
         dry_run=args.dry_run,
     )
     payload = res.to_dict()
@@ -42,36 +218,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     if args.as_json:
         _print_json(payload)
     else:
-        diff = res.diff_report
-        mode_tag = " [DRY-RUN]" if res.dry_run else ""
-        print(f"Compiled{mode_tag}: {res.source} -> {res.dest} (profile={res.profile})")
-        if diff:
-            print(
-                f"  Tokens:       {diff.orig_tokens} -> {diff.compiled_tokens} "
-                f"({diff.token_reduction_pct:+.1f}% reduction)"
-            )
-            print(
-                f"  Frontmatter:  {diff.orig_frontmatter_tokens} -> {diff.compiled_frontmatter_tokens} tokens"
-            )
-            print(
-                f"  Instructions: {diff.orig_instructions} -> {diff.compiled_instructions}"
-            )
-            print(f"  Constraints:  {diff.constraints_preserved_pct:.1f}% preserved")
-        if res.offloaded_files:
-            print(f"  Offloaded:    {', '.join(res.offloaded_files)}")
-        if res.skipped_runtime_files:
-            print(f"  Skipped PII:  {', '.join(res.skipped_runtime_files)}")
-        print(f"  Validator:    {res.validator_path}")
-        if res.lint_report:
-            print(
-                f"  Lint:         {res.lint_report.error_count} errors, "
-                f"{res.lint_report.warning_count} warnings"
-            )
-        if res.audit_report:
-            print(
-                f"  Security:     {res.audit_report.critical_count} critical, "
-                f"{res.audit_report.high_count} high, {len(res.audit_report.findings)} total"
-            )
+        _print_single_compile(res)
 
     if res.lint_report and not res.lint_report.passed:
         return 1
@@ -80,22 +227,36 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_lint_report(rep) -> None:
+    print(
+        f"Lint: {rep.target} | tokens={rep.raw_tokens} "
+        f"(fm={rep.frontmatter_tokens}) | instructions={rep.instruction_count}"
+    )
+    if not rep.findings:
+        print(f"  [{_style('PASS', '32')}] 0 lint findings.")
+    for f in rep.findings:
+        loc = f":{f.line}" if f.line else ""
+        print(f"  [{f.severity.value.upper()}] {f.code} ({f.file or 'SKILL.md'}{loc}): {f.message}")
+        if f.remediation:
+            print(f"    -> {f.remediation}")
+
+
 def _cmd_lint(args: argparse.Namespace) -> int:
+    if is_multi_skill_dir(args.path):
+        reports = [lint_skill(child) for child in discover_skills(args.path)]
+        all_ok = all(r.passed and (not args.strict or r.warning_count == 0) for r in reports)
+        if args.as_json:
+            _print_json({"batch": True, "passed": all_ok, "results": [r.to_dict() for r in reports]})
+        else:
+            for r in reports:
+                _print_lint_report(r)
+        return 0 if all_ok else 1
+
     rep = lint_skill(args.path)
     if args.as_json:
         _print_json(rep.to_dict())
     else:
-        print(
-            f"Lint: {rep.target} | tokens={rep.raw_tokens} "
-            f"(fm={rep.frontmatter_tokens}) | instructions={rep.instruction_count}"
-        )
-        if not rep.findings:
-            print("  [PASS] 0 lint findings.")
-        for f in rep.findings:
-            loc = f":{f.line}" if f.line else ""
-            print(f"  [{f.severity.value.upper()}] {f.code} ({f.file or 'SKILL.md'}{loc}): {f.message}")
-            if f.remediation:
-                print(f"    -> {f.remediation}")
+        _print_lint_report(rep)
 
     if not rep.passed:
         return 1
@@ -104,24 +265,114 @@ def _cmd_lint(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_audit_report(rep) -> None:
+    print(f"Audit: {rep.target} | files={len(rep.scanned_files)}")
+    if not rep.findings:
+        print(f"  [{_style('PASS', '32')}] 0 security findings.")
+    for f in rep.findings:
+        loc = f":{f.line}" if f.line else ""
+        print(f"  [{f.severity.value.upper()}] {f.code} ({f.file or ''}{loc}): {f.message}")
+        if f.remediation:
+            print(f"    -> {f.remediation}")
+
+
 def _cmd_audit(args: argparse.Namespace) -> int:
-    rep = audit_skill(args.path)
     fail_on = Severity(args.fail_on)
+    if is_multi_skill_dir(args.path):
+        reports = [audit_skill(child) for child in discover_skills(args.path)]
+        failed = any(r.fails_threshold(fail_on) for r in reports)
+        if args.as_json:
+            _print_json(
+                {
+                    "batch": True,
+                    "passed": not failed,
+                    "results": [r.to_dict() for r in reports],
+                }
+            )
+        else:
+            for r in reports:
+                _print_audit_report(r)
+        return 1 if failed else 0
+
+    rep = audit_skill(args.path)
     failed = rep.fails_threshold(fail_on)
 
     if args.as_json:
         _print_json(rep.to_dict())
     else:
-        print(f"Audit: {rep.target} | files={len(rep.scanned_files)}")
-        if not rep.findings:
-            print("  [PASS] 0 security findings.")
-        for f in rep.findings:
+        _print_audit_report(rep)
+
+    return 1 if failed else 0
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    fail_on = Severity(args.fail_on)
+    if args.path is None:
+        targets = auto_discover_workspace_skills(Path.cwd())
+        if not targets:
+            raise FileNotFoundError(
+                "No SKILL.md found in workspace. Pass a path or run 'skillc init'."
+            )
+    else:
+        targets = discover_skills(args.path)
+
+    entries: list[dict[str, object]] = []
+    all_passed = True
+
+    for tgt in targets:
+        lr = lint_skill(tgt)
+        ar = audit_skill(tgt)
+        lint_ok = lr.passed and (not args.strict or lr.warning_count == 0)
+        sec_ok = not ar.fails_threshold(fail_on)
+        ok = lint_ok and sec_ok
+        if not ok:
+            all_passed = False
+        entries.append(
+            {
+                "target": str(tgt),
+                "passed": ok,
+                "lint": lr.to_dict(),
+                "audit": ar.to_dict(),
+                "_lr": lr,
+                "_ar": ar,
+            }
+        )
+
+    if args.as_json:
+        clean_entries = [
+            {k: v for k, v in e.items() if not k.startswith("_")}
+            for e in entries
+        ]
+        _print_json(
+            {
+                "passed": all_passed,
+                "strict": args.strict,
+                "fail_on": fail_on.value,
+                "results": clean_entries,
+            }
+        )
+        return 0 if all_passed else 1
+
+    for e in entries:
+        lr = e["_lr"]
+        ar = e["_ar"]
+        tag = _style("PASS", "32") if e["passed"] else _style("FAIL", "31")
+        print(
+            f"[{tag}] {e['target']} | tokens={lr.raw_tokens} (fm={lr.frontmatter_tokens}) | "
+            f"lint={lr.error_count}E/{lr.warning_count}W | sec={ar.critical_count}C/{ar.high_count}H"
+        )
+        for f in lr.findings:
             loc = f":{f.line}" if f.line else ""
-            print(f"  [{f.severity.value.upper()}] {f.code} ({f.file or ''}{loc}): {f.message}")
+            print(f"  [LINT:{f.severity.value.upper()}] {f.code} ({f.file or 'SKILL.md'}{loc}): {f.message}")
+            if f.remediation:
+                print(f"    -> {f.remediation}")
+        for f in ar.findings:
+            loc = f":{f.line}" if f.line else ""
+            print(f"  [SEC:{f.severity.value.upper()}] {f.code} ({f.file or ''}{loc}): {f.message}")
             if f.remediation:
                 print(f"    -> {f.remediation}")
 
-    return 1 if failed else 0
+    return 0 if all_passed else 1
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -153,7 +404,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 
 def _cmd_inspect(args: argparse.Namespace) -> int:
-    ir = analyze_skill(args.path, profile=Profile(args.profile))
+    ir = analyze_skill(args.path, profile=args.profile)
     optimize_ir(ir)
     if args.as_json:
         _print_json(ir.to_dict())
@@ -186,38 +437,116 @@ def _cmd_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_init(args: argparse.Namespace) -> int:
+    skill_md, validator_py = init_skill(
+        args.path,
+        name=args.name,
+        description=args.description,
+        force=args.force,
+    )
+    payload = {
+        "path": str(args.path),
+        "skill_md_path": str(skill_md),
+        "validator_path": str(validator_py),
+    }
+    if args.as_json:
+        _print_json(payload)
+    else:
+        print(f"{_style('[OK]', '32')} Created starter skill at {skill_md}")
+        print(f"  Validator: {validator_py}")
+        print(f"  Next:      skillc check {args.path}")
+    return 0
+
+
+def _cmd_install_skill(args: argparse.Namespace) -> int:
+    base = Path.home() if args.is_global else Path.cwd()
+    if args.output is not None:
+        target_dir = args.output
+    elif args.codex:
+        target_dir = base / ".codex/skills/skillc"
+    elif args.agents:
+        target_dir = base / ".agents/skills/skillc"
+    else:
+        target_dir = base / ".claude/skills/skillc"
+
+    skill_md, validator_py = install_agent_skill(target_dir, force=args.force)
+    payload = {
+        "target_dir": str(target_dir),
+        "skill_md_path": str(skill_md),
+        "validator_path": str(validator_py),
+    }
+    if args.as_json:
+        _print_json(payload)
+    else:
+        print(f"{_style('[OK]', '32')} Installed skillc agent skill at {skill_md}")
+        print(f"  Validator: {validator_py}")
+        print(
+            '  Try:       Ask your agent "Compile my skills in .claude/skills/ with skillc using the small profile."'
+        )
+    return 0
+
+
+def _cmd_menu(_args: argparse.Namespace) -> int:
+    return run_wizard(Path.cwd())
+
+
 def build_parser() -> argparse.ArgumentParser:
+    epilog = (
+        "Everyday workflows:\n"
+        "  skillc ./my-skill             Compile a skill into ./my-skill.compiled\n"
+        "  skillc ./my-skill -p small    Compile with small-model tables and JSON schema\n"
+        "  skillc .claude/skills/        Compile every skill in a folder\n"
+        "  skillc check                  Run lint and security checks across project skills\n"
+        "  skillc init ./new-skill       Create a new starter skill + validate.py\n"
+        "  skillc install-skill          Install skillc instructions for Claude, Codex, or Agents\n"
+        "  skillc menu                   Open interactive menu\n"
+    )
     parser = argparse.ArgumentParser(
         prog="skillc",
-        description="Compile, lint, and audit LLM skills into FSM-Verified Hybrid packages.",
+        description="Compile, check, and audit LLM skills into FSM-Verified Hybrid packages.",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_comp = sub.add_parser("compile", help="Compile a SKILL.md or skill directory.")
+    p_comp = sub.add_parser("compile", help="Compile a SKILL.md, directory, or skills folder.")
     p_comp.add_argument("source", type=Path)
-    p_comp.add_argument("-o", "--output", type=Path, required=True)
+    p_comp.add_argument("-o", "--output", type=Path, default=None)
     p_comp.add_argument(
+        "-p",
         "--profile",
-        choices=[p.value for p in Profile],
-        default=Profile.HYBRID_FSM.value,
+        type=_parse_profile,
+        default=Profile.HYBRID_FSM,
+        metavar="{fsm,small,compact}",
     )
     p_comp.add_argument("--offload-lines", type=int, default=20)
     p_comp.add_argument("--offload-tokens", type=int, default=260)
     p_comp.add_argument("--max-frontmatter-tokens", type=int, default=85)
     p_comp.add_argument("--copy-runtime", action="store_true")
-    p_comp.add_argument("--force", action="store_true")
-    p_comp.add_argument("--dry-run", action="store_true")
+    p_comp.add_argument("-f", "--force", action="store_true")
+    p_comp.add_argument("-n", "--dry-run", action="store_true")
     p_comp.add_argument("--report", type=Path, default=None)
     p_comp.add_argument("--json", dest="as_json", action="store_true")
     p_comp.set_defaults(func=_cmd_compile)
 
-    p_lint = sub.add_parser("lint", help="Lint a skill file or package directory.")
+    p_chk = sub.add_parser("check", help="Run both lint and security checks on skill(s).")
+    p_chk.add_argument("path", type=Path, nargs="?", default=None)
+    p_chk.add_argument("--strict", action="store_true")
+    p_chk.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low"],
+        default="high",
+    )
+    p_chk.add_argument("--json", dest="as_json", action="store_true")
+    p_chk.set_defaults(func=_cmd_check)
+
+    p_lint = sub.add_parser("lint", help="Lint a skill file, package directory, or skills folder.")
     p_lint.add_argument("path", type=Path)
     p_lint.add_argument("--strict", action="store_true")
     p_lint.add_argument("--json", dest="as_json", action="store_true")
     p_lint.set_defaults(func=_cmd_lint)
 
-    p_audit = sub.add_parser("audit", help="Security audit a skill file or package directory.")
+    p_audit = sub.add_parser("audit", help="Security audit a skill file, directory, or skills folder.")
     p_audit.add_argument("path", type=Path)
     p_audit.add_argument(
         "--fail-on",
@@ -239,9 +568,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp = sub.add_parser("inspect", help="Inspect extracted IR and FSM without writing files.")
     p_insp.add_argument("path", type=Path)
     p_insp.add_argument(
+        "-p",
         "--profile",
-        choices=[p.value for p in Profile],
-        default=Profile.HYBRID_FSM.value,
+        type=_parse_profile,
+        default=Profile.HYBRID_FSM,
+        metavar="{fsm,small,compact}",
     )
     p_insp.add_argument("--json", dest="as_json", action="store_true")
     p_insp.set_defaults(func=_cmd_inspect)
@@ -252,12 +583,47 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--json", dest="as_json", action="store_true")
     p_diff.set_defaults(func=_cmd_diff)
 
+    p_init = sub.add_parser("init", help="Create a new ASD-STE100 hybrid skill package.")
+    p_init.add_argument("path", type=Path, nargs="?", default=Path("my-skill"))
+    p_init.add_argument("--name", type=str, default=None)
+    p_init.add_argument("--description", type=str, default=None)
+    p_init.add_argument("-f", "--force", action="store_true")
+    p_init.add_argument("--json", dest="as_json", action="store_true")
+    p_init.set_defaults(func=_cmd_init)
+
+    p_inst = sub.add_parser(
+        "install-skill",
+        help="Install skillc instructions so your coding agent can run skillc for you.",
+    )
+    tgt_grp = p_inst.add_mutually_exclusive_group()
+    tgt_grp.add_argument("--claude", action="store_true")
+    tgt_grp.add_argument("--codex", action="store_true")
+    tgt_grp.add_argument("--agents", action="store_true")
+    p_inst.add_argument("--global", dest="is_global", action="store_true")
+    p_inst.add_argument("-o", "--output", type=Path, default=None)
+    p_inst.add_argument("-f", "--force", action="store_true")
+    p_inst.add_argument("--json", dest="as_json", action="store_true")
+    p_inst.set_defaults(func=_cmd_install_skill)
+
+    p_menu = sub.add_parser("menu", help="Open the interactive skillc wizard.")
+    p_menu.set_defaults(func=_cmd_menu)
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if not raw_argv:
+        if argv is None and sys.stdin.isatty() and sys.stdout.isatty():
+            return run_wizard(Path.cwd())
+        _print_quickstart()
+        return 0
+
+    if raw_argv[0] not in _KNOWN_COMMANDS and not raw_argv[0].startswith("-"):
+        raw_argv = ["compile", *raw_argv]
+
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     try:
         return args.func(args)
     except (FileNotFoundError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:

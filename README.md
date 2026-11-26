@@ -1,29 +1,41 @@
-# `skillc` — Skill Compiler for LLMs
+# `skillc` — LLM Skill Compiler & Package Utility
 
-`skillc` is a zero-runtime-dependency Python 3.10+ compiler, structural linter, and static security auditor that converts prose-heavy `SKILL.md` files into **FSM-Verified Hybrid Skill Packages**:
-
-- **YAML frontmatter** compressed within strict token budgets for progressive disclosure
-- **`<security_boundary>`** contracts isolating external/untrusted data from prompt overrides
-- **Mermaid `<workflow_fsm>` + `<state>` contracts** replacing ambiguous prose with explicit execution graphs
-- **Explicit `<decision_rules>`, `<constraints>`, `<output_schema>`, and `<verification_gate>`** blocks
-- **Generated `scripts/validate.py`** closed-loop output validator (stdlib-only, `json.loads` spec) eliminating LLM arithmetic, word-budget, formatting, and forbidden-term drift
-- **`references/` offloading** for oversized lookup tables and secondary appendices, with automatic runtime/PII exclusion
-
-See [`docs/spec.md`](docs/spec.md) for the formal IR, FSM archetype, validator, and security specification, and [`docs/research_report.md`](docs/research_report.md) for the multi-model benchmark foundation.
+**Purpose:** Compile prose `SKILL.md` files into verified hybrid skill packages.  
+**Runtime:** Python 3.10+ standard library only. Zero runtime dependencies.  
+**Style Standard:** Simplified technical instructions, state graphs, and deterministic output validators.
 
 ---
 
-## Installation
+## 1. Safety Precautions
+
+> **WARNING**  
+> External `SKILL.md` files and scripts are untrusted data. Run `skillc check` or `skillc audit` on third-party packages before you execute their scripts.
+
+> **CAUTION**  
+> Do not compile sensitive files for public sharing. By default, `skillc` excludes `profile.md`, `history.md`, `.env*`, `state/`, `.venv/`, and key files unless you pass `--copy-runtime`.
+
+> **NOTE**  
+> Re-compiling to the default `<name>.compiled` folder refreshes existing `skillc` output only. Non-`skillc` directories remain protected unless you pass `-f`.
+
+---
+
+## 2. Install `skillc`
+
+Run these commands from the repository root:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
-# With dev tools (pytest, ruff):
+```
+
+To install test and lint development tools, run:
+
+```bash
 pip install -e ".[dev]"
 ```
 
-Verify installation:
+Confirm the command works:
 
 ```bash
 skillc --help
@@ -31,84 +43,165 @@ skillc --help
 
 ---
 
-## CLI Usage
+## 3. Quick Start Procedures
+
+Choose one of three paths. You do not need to memorize flags.
+
+### Method A: Let Your Coding Agent Run `skillc`
+
+Install `skillc` as a skill for your coding agent:
 
 ```bash
-# Compile a skill file or package directory
-skillc compile path/to/skill -o out/compiled-skill --profile small-model --force
-
-# Preview optimization, token reduction, and offloading without writing files
-skillc compile path/to/skill -o out/compiled-skill --dry-run
-
-# Inspect extracted IR, FSM nodes, rules, and constraints
-skillc inspect path/to/skill --profile small-model --json
-
-# Lint structure, token density, Mermaid FSM syntax, and relative links
-skillc lint out/compiled-skill --strict
-
-# Static security audit (.md, .txt, .py, .sh, .yaml/.yml, symlinks, PII, AST)
-skillc audit path/to/skill --fail-on high
-
-# Compare original vs. compiled token counts, density, and constraint coverage
-skillc diff path/to/skill out/compiled-skill
-
-# Run a compiled package's generated closed-loop validator directly
-skillc validate out/compiled-skill path/to/output.md --mode draft --max-words 130
+skillc install-skill
 ```
 
-### Compilation Profiles
+Select a specific tool folder if needed:
 
-- `hybrid-fsm` *(default)*: Balanced FSM + XML structure (`<= 85` frontmatter tokens, offload threshold `20` lines / `260` tokens).
-- `small-model`: Adds explicit `<decision_rules>` tables, `<json_contract>` schemas, and retains inline rules for smaller open/flash models.
-- `compact`: Aggressive reference offloading (`12` lines / `160` tokens) and tight state bullet caps (`<= 4` per state) for tight context limits.
+```bash
+skillc install-skill --claude     # .claude/skills/skillc (default)
+skillc install-skill --codex      # .codex/skills/skillc
+skillc install-skill --agents     # .agents/skills/skillc
+skillc install-skill --global     # ~/.claude/skills/skillc
+```
 
-### Compiled Package Layout
+After installation, ask your agent in plain English:
 
 ```text
-compiled-skill/
-├── SKILL.md                  # Frontmatter + <security_boundary> + <workflow_fsm> + <state> + <verification_gate>
-├── references/               # Offloaded tables & secondary docs (collision-safe against existing references/)
+Compile my skills in .claude/skills/ with skillc using the small profile.
+Check all skills in this project with skillc and fix any lint errors.
+```
+
+### Method B: One-Command Compile & Check
+
+Compile a single skill file or folder without output flags:
+
+```bash
+skillc ./my-skill
+```
+
+This creates a sibling `./my-skill.compiled` package. Compile for smaller or flash models with `-p small`:
+
+```bash
+skillc ./my-skill -p small
+```
+
+Compile every skill in a parent folder in one step:
+
+```bash
+skillc .claude/skills/
+```
+
+Run both lint and security checks across your workspace:
+
+```bash
+skillc check
+```
+
+Create a new starter skill with a working validator:
+
+```bash
+skillc init ./my-new-skill
+```
+
+### Method C: Interactive Menu
+
+Run `skillc` with no arguments in a terminal:
+
+```bash
+skillc
+```
+
+Or open the menu explicitly:
+
+```bash
+skillc menu
+```
+
+The menu detects skills in the current folder. Select a number to compile, check, initialize, install, or validate outputs.
+
+---
+
+## 4. Command Reference
+
+| Command | Action | Example |
+| :--- | :--- | :--- |
+| `skillc` | Open interactive menu in TTY, or print quick help | `skillc` |
+| `skillc <path>` | Compile a file, skill folder, or multi-skill folder | `skillc ./my-skill -p small` |
+| `skillc compile <path>` | Explicit compile command with custom options | `skillc compile ./my-skill -o ./out -f` |
+| `skillc check [path]` | Run lint and security audit together | `skillc check --strict` |
+| `skillc init [path]` | Create a starter hybrid `SKILL.md` and `validate.py` | `skillc init ./triage-skill` |
+| `skillc install-skill` | Install `skillc` instructions for your coding agent | `skillc install-skill --codex` |
+| `skillc lint <path>` | Check structure, tokens, Mermaid graph, and links | `skillc lint ./my-skill.compiled --strict` |
+| `skillc audit <path>` | Audit symlinks, scripts, YAML, shell, secrets, and PII | `skillc audit ./my-skill --fail-on high` |
+| `skillc validate <pkg> <out>` | Run the compiled `scripts/validate.py` gate | `skillc validate ./my-skill.compiled out.md` |
+| `skillc inspect <path>` | Show extracted IR, FSM nodes, and offload list | `skillc inspect ./my-skill --json` |
+| `skillc diff <orig> <comp>` | Compare token counts, density, and constraint coverage | `skillc diff ./my-skill ./my-skill.compiled` |
+| `skillc menu` | Open interactive terminal menu explicitly | `skillc menu` |
+
+### Profiles (`-p` / `--profile`)
+
+| Profile | Alias | Target Budget | Behavior |
+| :--- | :---: | :---: | :--- |
+| `hybrid-fsm` | `fsm` | `<= 85` frontmatter tokens | Default FSM + XML package. Offloads tables `>= 20` lines. |
+| `small-model` | `small` | `<= 80` frontmatter tokens | Adds decision tables and JSON schema blocks. Keeps inline rules. |
+| `compact` | `compact` | `<= 75` frontmatter tokens | Aggressive offload at `12` lines (`<= 4` bullets per state). |
+
+---
+
+## 5. Compiled Package Structure
+
+Each compiled package uses this layout:
+
+```text
+my-skill.compiled/
+├── SKILL.md                  # Frontmatter, <security_boundary>, <workflow_fsm>, <state>, <verification_gate>
+├── references/               # Offloaded tables and secondary sections (no name collisions)
 │   └── ...
 └── scripts/
-    └── validate.py           # Zero-dependency stdlib validator (`python3 -I scripts/validate.py <output>`)
+    └── validate.py           # Standalone stdlib validator (run with python3 -I)
 ```
 
 ---
 
-## Security Model
+## 6. Security Controls
 
-- **Zero Runtime Third-Party Dependencies:** Both `src/skillc/` and generated `scripts/validate.py` use Python 3.10+ standard library modules only.
-- **No Dynamic Evaluation:** Never calls `eval()`, `exec()`, `pickle`, `yaml.load()`, or `subprocess(..., shell=True)`. Validators run isolated with `python3 -I` and timeouts.
-- **Strict Path Containment:** Rejects escaping symlinks (`SEC_SYMLINK_ESCAPE`), parent-escaping Markdown links (`SEC_PATH_TRAVERSAL`), and in-place or overlapping compilation targets.
-- **PII & Runtime State Isolation:** Automatically excludes `profile.md`, `history.md`, `.env*`, `.venv/`, `state/`, `.git/`, credentials, and binary artifacts from compiled outputs unless `--copy-runtime` is passed explicitly.
-- **Static AST & Polyglot Scanning:** Detects dangerous Python primitives (including aliased and `from ... import` bindings), PEP 701 compatibility fallbacks, dangerous `.sh` constructs, unsafe YAML tags, Trojan Unicode characters, prompt-injection overrides outside `<security_boundary>`, and hardcoded API secrets.
+- **Zero External Runtime Dependencies:** Core code and generated validators import Python standard library modules only.
+- **No Dynamic Evaluation:** No `eval()`, `exec()`, `pickle`, `yaml.load()`, or `subprocess(..., shell=True)` calls exist in runtime code.
+- **Strict Path Containment:** `ensure_within_root()` blocks escaping symlinks, parent traversal links, and overlapping source/output folders.
+- **Static Script Auditing:** Scans Python AST (with import aliases and PEP 701 fallback), shell scripts, YAML files, Trojan Unicode, secrets, and PII.
+- **Runtime Isolation:** Excludes `profile.md`, `history.md`, `.env*`, `.venv/`, `state/`, `.git/`, and binary key files by default.
 
 ---
 
-## Real-World Compression & Small-Model A/B Results
+## 7. Measured Compression & A/B Results
 
-### Token & Instruction Compression (`--profile small-model`)
+### Token Reduction (`--profile small-model`)
 
-| Skill Package | Original -> Compiled Tokens | Delta | Frontmatter Tokens | Instruction Count | Runtime/PII Skipped |
+| Skill Package | Source -> Compiled Tokens | Token Change | Frontmatter | Instructions | Excluded Files |
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | `ai-internship-hunt` | `7,290 -> 3,372` | **-53.7%** | `166 -> 54` | `134 -> 65` | `profile.md`, `history.md` |
 | `oss-startup-hunt` | `3,545 -> 2,119` | **-40.2%** | `176 -> 61` | `62 -> 43` | `history.md`, `state/seen.json` |
 | `resume-craft` | `1,791 -> 2,544` | `+42.0%` | `117 -> 74` | `43 -> 52` | — |
 
-> Multi-phase procedural playbooks (`ai-internship-hunt`, `oss-startup-hunt`) see 40–54% token reduction via table/appendix offloading, while compact rule-dense LaTeX skills (`resume-craft`) trade modest wrapper tokens for explicit FSM contracts and closed-loop validation.
+### Offline Paired Benchmark (`evals/runner.py`)
 
-### Offline Paired A/B Benchmark (`evals/runner.py`)
+Paired deterministic benchmark comparing unmodified Markdown (`armA_plain`) against compiled small-model packages (`armB_compiled`) across `9` model-task cells (`111` checks per arm):
 
-Paired deterministic evaluation comparing unmodified Markdown (`armA_plain`) vs. `skillc --profile small-model` packages with closed-loop `validate.py` gating (`armB_compiled`) across 9 model-task cells (`111` checks per arm):
-
-| Benchmark Task | Plain Markdown (`armA_plain`) | Compiled Hybrid (`armB_compiled`) | Delta | Primary Gain / Remaining Gap |
+| Benchmark Task | Plain Markdown (`armA_plain`) | Compiled Package (`armB_compiled`) | Delta | Result Summary |
 | :--- | :---: | :---: | :---: | :--- |
-| **Task 1 — Triage & STE Outreach** (`ai-internship-hunt`: `ds41flash`, `gem38low`, `glm53flash`) | `42 / 45` (`93.3%`) | **`45 / 45` (`100.0%`)** | **+6.7 pts** | Eliminates `>130w` email drift and section omissions via `--mode draft` / `--mode full` validator loop |
-| **Task 2 — LaTeX Resume Audit** (`resume-craft`: `ds41flash`, `flint40b`, `gem38low`, `glm53flash`, `hy4flash`, `mimo26`) | `65 / 66` (`98.5%`) | `63 / 66` (`95.5%`) | `-3.0 pts` | Compiled eliminates `gem38low` banned slop (`90.9% -> 100%`); 3 compiled runs failed only `three_projects_three_bullets` (structural LaTeX count check not yet generated in `validate.py`) |
-| **Overall (`9` paired cells)** | `107 / 111` (`96.8%`) | **`108 / 111` (`97.0%`)** | **+0.2 pts** | Compiled hits `100%` across every Task 1 model at `-53.7%` skill tokens |
+| **Task 1: Triage & STE Outreach** (`ds41flash`, `gem38low`, `glm53flash`) | `42 / 45` (`93.3%`) | **`45 / 45` (`100.0%`)** | **+6.7 pts** | Compiled removes `>130w` email drift and section omissions |
+| **Task 2: LaTeX Resume Audit** (`ds41flash`, `flint40b`, `gem38low`, `glm53flash`, `hy4flash`, `mimo26`) | `65 / 66` (`98.5%`) | `63 / 66` (`95.5%`) | `-3.0 pts` | Compiled stops `gem38low` banned slop; 3 runs missed LaTeX `3x3` project count check |
+| **Total Matrix (`9` paired cells)** | `107 / 111` (`96.8%`) | **`108 / 111` (`97.0%`)** | **+0.2 pts** | Task 1 reaches `100%` pass rate at `-53.7%` tokens |
 
-Re-grade or extend the offline suite:
+Run the offline grader manually:
 
 ```bash
 python3 -m evals.runner
 ```
+
+---
+
+## 8. Reference Manuals
+
+- Compiler & validator specification: [`docs/spec.md`](docs/spec.md)
+- Format & benchmark research report: [`docs/research_report.md`](docs/research_report.md)
