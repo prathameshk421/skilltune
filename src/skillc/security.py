@@ -515,7 +515,13 @@ def _scan_python_ast(script_path: Path, rel_label: str, source: str) -> list[Fin
     return findings
 
 
-def _scan_markdown_text(text: str, rel_label: str, root: Path, check_boundary: bool) -> list[Finding]:
+def _scan_markdown_text(
+    text: str,
+    rel_label: str,
+    root: Path,
+    check_boundary: bool,
+    source_dir: Path | None = None,
+) -> list[Finding]:
     findings: list[Finding] = []
     lines = text.splitlines()
 
@@ -632,9 +638,10 @@ def _scan_markdown_text(text: str, rel_label: str, root: Path, check_boundary: b
                 )
             )
 
+    link_base = source_dir or root
     for _label, target, lineno in extract_markdown_links(text):
         try:
-            ensure_within_root(root / target, root)
+            ensure_within_root(link_base / target, root)
         except ValueError:
             findings.append(
                 Finding(
@@ -833,7 +840,13 @@ def audit_skill(path: Path) -> AuditReport:
                         )
                     )
             report.findings.extend(
-                _scan_markdown_text(content, rel_label=rel_label, root=root, check_boundary=is_entry)
+                _scan_markdown_text(
+                    content,
+                    rel_label=rel_label,
+                    root=root,
+                    check_boundary=is_entry,
+                    source_dir=fpath.parent if is_dir else root,
+                )
             )
         elif suffix == ".py":
             report.findings.extend(_scan_python_ast(fpath, rel_label=rel_label, source=content))

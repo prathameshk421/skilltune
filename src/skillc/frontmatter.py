@@ -246,7 +246,11 @@ def compress_description(desc: str, max_tokens: int = 80) -> str:
     core_lead = core_sentences[0] if core_sentences else core
     # Remove parenthetical lists inside core lead when compressing
     core_lead = re.sub(r"\s*\([^)]{25,}\)", "", core_lead).strip()
-    core_lead = re.sub(r"\s+", " ", core_lead).rstrip(".,;:") + "."
+    core_lead = re.sub(r"\s+", " ", core_lead).rstrip(".,;:")
+    if core_lead and re.search(r"[A-Za-z0-9]", core_lead):
+        core_lead += "."
+    else:
+        core_lead = ""
 
     _TRAILING_STOP_WORDS = frozenset(
         {
@@ -301,7 +305,7 @@ def compress_description(desc: str, max_tokens: int = 80) -> str:
             out += "."
         return out
 
-    if trigger:
+    if trigger and core_lead:
         trigger_budget = max(18, int(max_tokens * 0.45))
         core_budget = max(16, max_tokens - trigger_budget)
         short_core = _fit_words(core_lead, core_budget)
@@ -310,6 +314,9 @@ def compress_description(desc: str, max_tokens: int = 80) -> str:
         if estimate_tokens(combined) <= max_tokens:
             return combined
         return _fit_words(combined, max_tokens)
+
+    if trigger:
+        return _fit_words(trigger, max_tokens)
 
     return _fit_words(core_lead, max_tokens)
 

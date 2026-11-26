@@ -24,6 +24,21 @@ from skillc.security import (
 from skillc.tokens import count_instructions, estimate_tokens
 from skillc.validator_gen import generate_validator_script
 
+_COMPANION_ASSET_DIRS = frozenset(
+    {
+        "references",
+        "reference",
+        "rules",
+        "docs",
+        "guides",
+        "examples",
+        "templates",
+        "assets",
+        "lib",
+        "schemas",
+    }
+)
+
 
 def _compute_constraint_preservation(orig_ir: SkillIR, comp_ir: SkillIR) -> tuple[float, list[str]]:
     """Measure % of deterministic constraints and referenced scripts retained in compiled skill."""
@@ -157,7 +172,7 @@ def _safe_copy_package_assets(
         if rel.parts[0] == "scripts":
             target_rel = rel
             copied_scripts.append(target_rel.as_posix())
-        elif rel.parts[0] == "references":
+        elif rel.parts[0] in _COMPANION_ASSET_DIRS:
             target_rel = rel
         elif len(rel.parts) == 1 and item.suffix.lower() == ".md":
             target_rel = Path("references") / rel.name

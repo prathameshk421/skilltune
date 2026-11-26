@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from skillc.frontmatter import compress_description
-from skillc.fsm import synthesize_fsm
+from skillc.fsm import synthesize_fsm, unwrap_container_sections
 from skillc.models import (
     FSMNode,
     OffloadedReference,
@@ -131,19 +131,6 @@ def _clean_ref_filename(base: str, used_names: set[str]) -> str:
     return cand
 
 
-def _unwrap_h1_sections(sections: list[Section]) -> list[Section]:
-    if len(sections) == 1 and sections[0].level == 1 and sections[0].children:
-        return sections[0].children
-    if (
-        len(sections) >= 2
-        and sections[0].title == "Preamble"
-        and sections[1].level == 1
-        and sections[1].children
-    ):
-        return sections[1].children
-    return sections
-
-
 def _collect_offloads(
     sections: list[Section],
     offload_lines: int,
@@ -155,7 +142,7 @@ def _collect_offloads(
     section_to_refs: dict[str, list[str]] = {}
     used_names: set[str] = set(reserved_names or ())
 
-    effective = _unwrap_h1_sections(sections)
+    effective = unwrap_container_sections(sections)
 
     for sec in effective:
         if _is_offload_candidate(sec, offload_lines=offload_lines, offload_tokens=offload_tokens):
@@ -320,22 +307,46 @@ def optimize_ir(
             target.ref_pointers.append(rel)
             emitted_refs.add(rel)
 
+    unlinked_existing: list[str] = []
     for existing_ref in ir.existing_references:
         ref_norm = (
             existing_ref if existing_ref.startswith("references/") else f"references/{existing_ref}"
         )
-        if ref_norm not in emitted_refs and fallback_nodes:
-            workflow_nodes = [
-                n
-                for n in fallback_nodes
-                if any(
-                    k in n.label.lower()
-                    for k in ("source", "discover", "rule", "workflow", "enforce", "constraint")
-                )
-            ]
-            target = workflow_nodes[0] if workflow_nodes else fallback_nodes[0]
-            target.ref_pointers.append(ref_norm)
-            emitted_refs.add(ref_norm)
+        if ref_norm not in emitted_refs:
+            unlinked_existing.append(ref_norm)
+
+    if unlinked_existing and fallback_nodes:
+        workflow_nodes = [
+            n
+            for n in fallback_nodes
+            if any(
+                k in n.label.lower()
+                for k in ("source", "discover", "rule", "workflow", "enforce", "constraint")
+            )
+        ]
+        target = workflow_nodes[0] if workflow_nodes else fallback_nodes[0]
+        if len(unlinked_existing) <= 6:
+            for ref_norm in unlinked_existing:
+                target.ref_pointers.append(ref_norm)
+                emitted_refs.add(ref_norm)
+        else:
+            # Cap dense companion directories to avoid LINT_TOKEN_BLOAT in compiled SKILL.md
+            ranked = sorted(
+                unlinked_existing,
+                key=lambda r: (
+                    0 if r.lower().endswith(".md") else 1,
+                    r.count("/"),
+                    len(r),
+                    r,
+                ),
+            )
+            for ref_norm in ranked[:4]:
+                target.ref_pointers.append(ref_norm)
+                emitted_refs.add(ref_norm)
+            remaining = len(unlinked_existing) - 4
+            target.state_bullets.append(
+                f"Inspect {remaining} additional companion files under references/ as needed."
+            )
 
     if ir.output_template and len(ir.output_template.splitlines()) > 35:
         tpl_fname = _clean_ref_filename("output template", used_names)

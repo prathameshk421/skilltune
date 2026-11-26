@@ -6,9 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from skillc.analyzer import analyze_skill
 from skillc.compiler import compile_skill
 from skillc.frontmatter import compress_description
+from skillc.linter import lint_skill
 from skillc.models import Profile
+from skillc.security import audit_skill
 
 
 def test_compress_description_no_dangling_stopwords() -> None:
@@ -291,3 +294,196 @@ Built temporal knowledge graph memory and streamed pipeline isolation for US onl
         timeout=20,
     )
     assert p_good.returncode == 0, p_good.stdout + p_good.stderr
+
+
+def test_empty_core_trigger_description_no_leading_dot() -> None:
+    desc = (
+        "Use for Vercel cost reduction, fluid compute tuning, bundle size optimization, "
+        "image caching, edge middleware latency, and database connection pooling across Next.js apps."
+    )
+    short = compress_description(desc, max_tokens=20)
+    assert not short.startswith(".")
+    assert short.startswith("Use for")
+
+
+def test_nested_companion_links_and_real_escapes(tmp_path: Path) -> None:
+    src = tmp_path / "nested_links"
+    (src / "references" / "playbooks").mkdir(parents=True)
+    (src / "references" / "support-topics").mkdir(parents=True)
+    (src / "references" / "support-topics" / "triage.md").write_text("# Triage\n", encoding="utf-8")
+    (src / "references" / "playbooks" / "incident.md").write_text(
+        "# Incident\nSee [Triage](../support-topics/triage.md).\n",
+        encoding="utf-8",
+    )
+    (src / "SKILL.md").write_text(
+        "---\nname: nested-links\ndescription: Handle incidents.\n---\n\n"
+        "# Nested\n- Read [Incident](references/playbooks/incident.md).\n",
+        encoding="utf-8",
+    )
+    report = audit_skill(src)
+    assert not any(f.code == "SEC_PATH_TRAVERSAL" for f in report.findings)
+
+    # A link genuinely escaping the skill directory still triggers SEC_PATH_TRAVERSAL
+    (src / "references" / "playbooks" / "escape.md").write_text(
+        "# Escape\nSee [Outside](../../../outside/secret.md).\n",
+        encoding="utf-8",
+    )
+    bad_report = audit_skill(src)
+    assert any(f.code == "SEC_PATH_TRAVERSAL" for f in bad_report.findings)
+
+
+def test_use_not_operator_and_elliptical_subbullet_context(tmp_path: Path) -> None:
+    skill_md = tmp_path / "SKILL.md"
+    skill_md.write_text(
+        """---
+name: clean-rules
+description: Style and debugging workflow.
+---
+
+# Rules
+- Use ternary, not `&&` for conditionals in JSX.
+- Use `plain verbs`, not `utilize` or `synergistic`.
+
+## Process
+1. **Create Failing Test Case**
+   - Simplest possible reproduction
+   - MUST have before fixing
+""",
+        encoding="utf-8",
+    )
+    ir = analyze_skill(skill_md, profile=Profile.SMALL_MODEL)
+    assert "&& for conditionals" not in ir.constraints.word_replacements
+    assert "&&" not in ir.constraints.word_replacements
+    assert "utilize" in ir.constraints.forbidden_words
+    assert any("Create Failing Test Case: MUST have before fixing" in c for c in ir.core_constraints)
+
+
+def test_fenced_script_invocation_and_bold_label_preserved(tmp_path: Path) -> None:
+    src = tmp_path / "fenced_script"
+    (src / "scripts").mkdir(parents=True)
+    (src / "scripts" / "comment.py").write_text("print('comment')\n", encoding="utf-8")
+    (src / "SKILL.md").write_text(
+        """---
+name: doc-comments
+description: Manage document review comments cleanly.
+---
+
+# Doc Comments
+
+## Comments
+Follow these rules for comments.
+
+**Reply Style:**
+Keep replies specific and actionable.
+
+```bash
+python scripts/comment.py input.docx --author "Reviewer"
+```
+""",
+        encoding="utf-8",
+    )
+    dest = tmp_path / "compiled"
+    compile_skill(src, dest, profile=Profile.SMALL_MODEL)
+    compiled_md = (dest / "SKILL.md").read_text(encoding="utf-8")
+    assert "**Reply Style:**" in compiled_md
+    assert "scripts/comment.py" in compiled_md
+
+
+def test_multi_h1_phase_container_unwraps_cleanly(tmp_path: Path) -> None:
+    src = tmp_path / "multi_h1"
+    src.mkdir(parents=True)
+    phase_body = "\n".join(f"- Guideline item {i} for reliable implementation." for i in range(1, 25))
+    (src / "SKILL.md").write_text(
+        f"""---
+name: multi-h1-phases
+description: Multi-phase implementation guide.
+---
+
+# Guide Overview
+## Overview
+- Summarize inputs before building.
+
+# Process
+## High-Level Workflow
+### Phase 1: Research
+{phase_body}
+### Phase 2: Implement
+{phase_body}
+### Phase 3: Test
+{phase_body}
+### Phase 4: Evaluate
+{phase_body}
+
+# Reference Library
+## Documentation Library
+- Consult official protocol docs.
+""",
+        encoding="utf-8",
+    )
+    dest = tmp_path / "compiled_multi"
+    res = compile_skill(src, dest, profile=Profile.SMALL_MODEL)
+    compiled_md = (dest / "SKILL.md").read_text(encoding="utf-8")
+    assert "Phase 1: Research" in compiled_md
+    assert "Phase 2: Implement" in compiled_md
+    assert "Phase 3: Test" in compiled_md
+    assert "Phase 4: Evaluate" in compiled_md
+    assert len(res.offloaded_files) >= 4
+
+
+def test_dense_references_directory_overflow_capped(tmp_path: Path) -> None:
+    src = tmp_path / "dense_refs"
+    (src / "references" / "nested").mkdir(parents=True)
+    for idx in range(1, 13):
+        (src / "references" / f"guide-{idx:02d}.md").write_text(f"# Guide {idx}\nDetails.\n", encoding="utf-8")
+    for idx in range(1, 5):
+        (src / "references" / "nested" / f"data-{idx}.json").write_text('{"k": 1}\n', encoding="utf-8")
+    (src / "SKILL.md").write_text(
+        """---
+name: dense-refs
+description: Compile workflow with large companion directory.
+---
+
+# Dense Refs
+## Pipeline
+- Execute steps carefully.
+""",
+        encoding="utf-8",
+    )
+    dest = tmp_path / "compiled_dense"
+    compile_skill(src, dest, profile=Profile.SMALL_MODEL)
+    compiled_md = (dest / "SKILL.md").read_text(encoding="utf-8")
+    all_refs = [
+        p.relative_to(dest).as_posix()
+        for p in (dest / "references").rglob("*")
+        if p.is_file()
+    ]
+    linked_count = sum(1 for r in all_refs if r in compiled_md)
+    assert linked_count == 4
+    assert "additional companion files under references/" in compiled_md
+
+
+def test_companion_reference_and_rules_dirs_preserved(tmp_path: Path) -> None:
+    src = tmp_path / "companion_dirs"
+    (src / "reference").mkdir(parents=True)
+    (src / "rules").mkdir(parents=True)
+    (src / "reference" / "python_guide.md").write_text("# Python Guide\nUse Pydantic.\n", encoding="utf-8")
+    (src / "rules" / "async-parallel.md").write_text("# Async Parallel\nUse Promise.all.\n", encoding="utf-8")
+    (src / "SKILL.md").write_text(
+        """---
+name: companion-dirs
+description: Test preserving non-standard companion asset directories.
+---
+
+# Companion Dirs
+## Workflow
+- Read [Python Guide](./reference/python_guide.md) before coding.
+- Follow [Async Rule](rules/async-parallel.md) for fetches.
+""",
+        encoding="utf-8",
+    )
+    dest = tmp_path / "compiled_companion"
+    compile_skill(src, dest, profile=Profile.SMALL_MODEL)
+    assert (dest / "reference" / "python_guide.md").is_file()
+    assert (dest / "rules" / "async-parallel.md").is_file()
+    lint_report = lint_skill(dest)
+    assert lint_report.error_count == 0

@@ -45,24 +45,84 @@ def sanitize_mermaid_label(text: str, max_len: int = 44) -> str:
     return cleaned or "Step"
 
 
+_SCRIPT_PATH_RE = re.compile(r"\b(scripts/[A-Za-z0-9_.-]+\.(?:py|sh))\b")
+_BOLD_LABEL_RE = re.compile(r"^\*\*[^*]{2,80}\*\*")
+_PHASE_CHILD_RE = re.compile(r"^(?:phase|step|stage)\s+\d+\b|^\d+\.\s", re.IGNORECASE)
+_WORKFLOW_CONTAINER_RE = re.compile(r"\b(?:workflow|process|pipeline|phases)\b", re.IGNORECASE)
+
+
+def unwrap_container_sections(sections: list[Section]) -> list[Section]:
+    """Flatten H1 document wrappers and collapsed phase-container sections cleanly."""
+    unwrapped: list[Section] = []
+    for sec in sections:
+        if sec.title.lower() == "preamble":
+            continue
+        if sec.level == 1 and sec.children:
+            unwrapped.extend(sec.children)
+        else:
+            unwrapped.append(sec)
+
+    if not unwrapped:
+        unwrapped = [s for s in sections if s.title.lower() != "preamble"]
+
+    if len(unwrapped) > 4:
+        return unwrapped
+
+    expanded: list[Section] = []
+    for sec in unwrapped:
+        phase_children = [c for c in sec.children if _PHASE_CHILD_RE.search(c.title)]
+        if (
+            len(sec.children) >= 3
+            and len(phase_children) >= 3
+            and _WORKFLOW_CONTAINER_RE.search(sec.title)
+        ):
+            expanded.extend(sec.children)
+        else:
+            expanded.append(sec)
+    return expanded
+
+
 def _extract_raw_bullets(raw_text: str, limit: int) -> list[str]:
     bullets: list[str] = []
+    fenced_script_cmds: list[tuple[str, str]] = []
     in_fence = False
     for line in raw_text.splitlines():
         ls = line.strip()
         if ls.startswith("```") or ls.startswith("~~~"):
             in_fence = not in_fence
             continue
-        if in_fence or not ls or ls.startswith("|"):
+        if in_fence:
+            m_sc = _SCRIPT_PATH_RE.search(ls)
+            if m_sc and not ls.startswith("#"):
+                fenced_script_cmds.append((m_sc.group(1), ls[:120]))
+            continue
+        if not ls or ls.startswith("|"):
             continue
         m_item = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", ls)
         if m_item:
-            bullets.append(m_item.group(1).strip())
+            if len(bullets) < limit:
+                bullets.append(m_item.group(1).strip())
+        elif _BOLD_LABEL_RE.match(ls) and len(bullets) < limit:
+            bullets.append(ls)
         elif not bullets and not ls.startswith("#") and not ls.startswith("<"):
             bullets.append(ls)
-        if len(bullets) >= limit:
-            break
-    return bullets
+
+    joined_lower = "\n".join(bullets).lower()
+    seen_scripts: set[str] = set()
+    for script_path, cmd in fenced_script_cmds:
+        if script_path in seen_scripts or script_path.lower() in joined_lower:
+            continue
+        seen_scripts.add(script_path)
+        note = f"Run `{cmd}`"
+        if len(bullets) < limit:
+            bullets.append(note)
+        elif bullets:
+            for idx in range(len(bullets) - 1, -1, -1):
+                if "scripts/" not in bullets[idx].lower():
+                    bullets[idx] = note
+                    break
+        joined_lower += "\n" + note.lower()
+    return bullets[:limit]
 
 
 def _pack_child_bullets(title: str, items: list[str], max_chunk: int = 260) -> list[str]:
@@ -142,21 +202,7 @@ def synthesize_fsm(
     nodes: list[FSMNode] = []
     edges: list[FSMEdge] = []
 
-    # Unwrap single H1 document wrapper if present so H2 sections drive FSM structure
-    effective_sections = list(sections)
-    if (
-        len(effective_sections) == 1
-        and effective_sections[0].level == 1
-        and effective_sections[0].children
-    ):
-        effective_sections = effective_sections[0].children
-    elif (
-        len(effective_sections) >= 2
-        and effective_sections[0].title == "Preamble"
-        and effective_sections[1].level == 1
-        and effective_sections[1].children
-    ):
-        effective_sections = effective_sections[1].children
+    effective_sections = unwrap_container_sections(list(sections))
 
     # Archetype 1: Precedence decision tree (only when top-level skill has explicit numbered
     # classification/precedence cascade and no larger multi-phase routine)

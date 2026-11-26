@@ -58,7 +58,7 @@ def _classify_section(sec: Section) -> str:
         return "security"
     if any(k in title for k in ("step 0", "know the user", "profile", "intake")):
         return "intake"
-    if any(k in title for k in ("workflow", "mode")):
+    if "mode" in title or title.strip().rstrip(":") in ("workflows", "modes"):
         return "modes"
     if any(k in title for k in ("classification", "routing", "decision", "role filter")):
         return "decision_rules"
@@ -75,7 +75,7 @@ def _classify_section(sec: Section) -> str:
         return "appendix"
     if any(
         k in title
-        for k in ("routine", "source", "discovery", "ladder", "contact", "outreach", "core rules")
+        for k in ("routine", "workflow", "source", "discovery", "ladder", "contact", "outreach", "core rules")
     ):
         return "workflow"
     return "general"
@@ -242,7 +242,15 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
             avoided_raw = um.group(2)
             for bad in re.split(r",|\bor\b", avoided_raw):
                 cleaned = _clean_forbidden_token(bad.strip(" `\"'“”"))
-                if cleaned and cleaned.lower() != preferred.lower():
+                if not cleaned or not re.match(r"^[A-Za-z]", cleaned):
+                    continue
+                if len(cleaned.split()) > 3 or re.search(
+                    r"\b(?:for\s+conditionals|when\s+\w+|if\s+\w+|instead\s+of)\b",
+                    cleaned,
+                    re.IGNORECASE,
+                ):
+                    continue
+                if cleaned.lower() != preferred.lower():
                     _add_forbidden_term(cleaned, preferred)
 
         # "Use *\"plain-English description\"* instead of `io.Pipe` / `singleflight`"
@@ -597,10 +605,25 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
 
     # Core constraints: hard DO/NEVER/exact-count rules not belonging strictly to output schema
     core_constraints: list[str] = []
+    last_parent = ""
+    in_fence = False
     for line in body.splitlines():
         ls = line.strip()
-        if ls.startswith(("#", "<", "```", "|")):
+        if ls.startswith("```") or ls.startswith("~~~"):
+            in_fence = not in_fence
             continue
+        if in_fence or ls.startswith(("#", "<", "|")):
+            continue
+        m_parent = re.match(
+            r"^(?:\d+[.)]\s+\*\*([^*]{2,60})\*\*|[-*+]\s+\*\*([^*]{2,60})\*\*|\*\*([^*]{2,60}):?\*\*)",
+            line,
+        )
+        if m_parent:
+            last_parent = (
+                m_parent.group(1) or m_parent.group(2) or m_parent.group(3) or ""
+            ).rstrip(":").strip()
+        elif line and not line[0].isspace():
+            last_parent = ""
         if (
             re.search(r"\b(?:MUST|NEVER|ALWAYS|FORBIDDEN|NON-NEGOTIABLE|HARD-BANNED)\b", ls)
             or re.search(
@@ -611,6 +634,13 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
             or re.search(r"\b\d+\s+projects?,\s+\d+\s+bullets?\b", ls, re.IGNORECASE)
         ):
             clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
+            if (
+                last_parent
+                and re.match(r"^\s{2,}(?:[-*+]|\d+[.)])\s+", line)
+                and len(clean.split()) <= 5
+                and re.match(r"^(?:MUST|ALWAYS|NEVER)\s+(?:have|be)\b", clean)
+            ):
+                clean = f"{last_parent}: {clean}"
             if clean and clean not in sec_rules and len(clean) <= 240:
                 core_constraints.append(clean)
     core_constraints = _dedup_preserve(core_constraints)[:22]
