@@ -212,6 +212,7 @@ class ConstraintSpec:
     word_replacements: dict[str, str] = field(default_factory=dict)
     forbidden_substrings: list[str] = field(default_factory=list)
     forbid_em_dash: bool = False
+    draft_forbid_em_dash: bool = False
     max_em_dashes: int | None = None
     forbid_cli_flags: bool = False
     required_table_columns: list[str] = field(default_factory=list)
@@ -260,6 +261,7 @@ class SkillIR:
     constraints: ConstraintSpec = field(default_factory=ConstraintSpec)
     output_template: str = ""
     output_rules: list[str] = field(default_factory=list)
+    verification_rules: list[str] = field(default_factory=list)
     scripts: list[str] = field(default_factory=list)
     existing_references: list[str] = field(default_factory=list)
     offloaded_references: list[OffloadedReference] = field(default_factory=list)

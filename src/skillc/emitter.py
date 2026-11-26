@@ -99,6 +99,8 @@ def _emit_constraints(ir: SkillIR) -> str:
         lines.append(f"- NEVER output banned links/addresses containing: {subs}.")
     if c.forbid_em_dash:
         lines.append("- NEVER use em dashes (`—`) anywhere (including subject lines).")
+    elif c.draft_forbid_em_dash:
+        lines.append("- NEVER use em dashes (`—`) inside outreach drafts or subject lines.")
     elif c.max_em_dashes is not None:
         lines.append(f"- Keep em dashes (`---` / `—`) <= {c.max_em_dashes}.")
     if c.forbid_cli_flags:
@@ -188,12 +190,17 @@ def _emit_output_schema(ir: SkillIR) -> str:
 
     if ir.output_rules and not c.exact_h2_headers:
         for rule in ir.output_rules[:6]:
-            if rule.startswith(("```", "|")) or len(rule) > 180:
+            clean_rule = re.sub(r"^[-*+]\s+", "", rule).strip()
+            if clean_rule.startswith(("```", "|")) or len(clean_rule) > 180:
                 continue
-            if rule.strip("-* ") in c.required_sections:
+            if clean_rule.endswith(":"):
                 continue
-            lines.append(f"- {_rewrite_local_links(rule, ir)}")
+            if any(sec.lower() in clean_rule.lower() for sec in c.required_sections):
+                continue
+            lines.append(f"- {_rewrite_local_links(clean_rule, ir)}")
 
+    if len(lines) == 1:
+        return ""
     lines.append("</output_schema>")
     return "\n".join(lines)
 
@@ -207,10 +214,14 @@ def _emit_verification_gate(ir: SkillIR, validator_rel_path: str) -> str:
         "   ```",
     ]
     step_num = 2
-    if ir.constraints.draft_max_words or ir.constraints.draft_max_chars:
+    if (
+        ir.constraints.draft_max_words
+        or ir.constraints.draft_max_chars
+        or ir.constraints.draft_forbid_em_dash
+    ):
         lines.extend(
             [
-                f"{step_num}. When validating outreach drafts (`outreach.md`), also run:",
+                f"{step_num}. When validating outreach drafts (`outreach.md`), run:",
                 "   ```bash",
                 f"   python3 -I {validator_rel_path} <outreach_file> --mode draft",
                 "   ```",
@@ -221,21 +232,18 @@ def _emit_verification_gate(ir: SkillIR, validator_rel_path: str) -> str:
     for existing_cmd in ir.constraints.existing_validators:
         if validator_rel_path in existing_cmd:
             continue
-        normalized_cmd = existing_cmd
-        if not normalized_cmd.startswith("scripts/"):
-            # Point to local copied script inside compiled package
-            m = re.search(r"(scripts/[A-Za-z0-9_.-]+\.py)", normalized_cmd)
-            if m:
-                normalized_cmd = m.group(1)
         lines.extend(
             [
                 f"{step_num}. Also run the bundled domain check:",
                 "   ```bash",
-                f"   python3 -I {normalized_cmd} <target_input>",
+                f"   python3 -I {existing_cmd}",
                 "   ```",
             ]
         )
         step_num += 1
+
+    for vr in ir.verification_rules:
+        lines.append(f"   - Confirm: {_rewrite_local_links(vr, ir)}")
 
     lines.append(
         f"{step_num}. If exit code != 0, read every `[FAIL]` message and `FIX:` hint, "
@@ -256,11 +264,9 @@ def emit_skill_md(ir: SkillIR, validator_rel_path: str = "scripts/validate.py") 
     decision_sec = _emit_decision_rules(ir)
     if decision_sec:
         parts.append(decision_sec)
-    parts.extend(
-        [
-            _emit_constraints(ir),
-            _emit_output_schema(ir),
-            _emit_verification_gate(ir, validator_rel_path=validator_rel_path),
-        ]
-    )
+    out_schema = _emit_output_schema(ir)
+    parts.append(_emit_constraints(ir))
+    if out_schema:
+        parts.append(out_schema)
+    parts.append(_emit_verification_gate(ir, validator_rel_path=validator_rel_path))
     return "\n\n".join(p for p in parts if p.strip()) + "\n"

@@ -65,3 +65,30 @@ def test_validate_output_dir_blocks_inplace_and_overlap(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="not empty"):
         validate_output_dir(src, non_empty, force=False)
     validate_output_dir(src, non_empty, force=True)
+
+
+def test_pep701_fallback_still_catches_dangerous_primitives(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "pep701_evil"
+    (skill_dir / "scripts").mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: p701\ndescription: Test.\n---\n<security_boundary>\nSafe.\n</security_boundary>\n",
+        encoding="utf-8",
+    )
+    # Valid PEP 701 f-string syntax on Python 3.12+ combined with eval(), ignoring re.compile
+    (skill_dir / "scripts" / "trick.py").write_text(
+        'import re\nPAT = re.compile(r"a")\nmsg = f"{"nested"}"\neval("1 + 1")\n',
+        encoding="utf-8",
+    )
+    rep = audit_skill(skill_dir)
+    codes = {f.code for f in rep.findings}
+    assert "SEC_PY_EVAL_EXEC" in codes
+    assert rep.passed is False
+
+    # Pure PEP 701 + re.compile() without eval must NOT trigger SEC_PY_EVAL_EXEC
+    (skill_dir / "scripts" / "trick.py").write_text(
+        'import re\nPAT = re.compile(r"a")\nmsg = f"{"nested"}"\n',
+        encoding="utf-8",
+    )
+    rep_clean = audit_skill(skill_dir)
+    assert "SEC_PY_EVAL_EXEC" not in {f.code for f in rep_clean.findings}
+    assert rep_clean.passed is True

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -190,12 +191,102 @@ def resolve_skill_entry(path: Path) -> tuple[Path, Path, bool]:
     return path, path.parent, False
 
 
+def _scan_python_fallback(rel_label: str, source: str) -> list[Finding]:
+    """Conservative fallback scanner for Python 3.12+ syntax on older host parsers."""
+    findings: list[Finding] = []
+    for lineno, line in enumerate(source.splitlines(), start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            continue
+        if re.search(r"(?<!\.)\b(?:eval|exec|compile|__import__)\s*\(", line):
+            findings.append(
+                Finding(
+                    code="SEC_PY_EVAL_EXEC",
+                    severity=Severity.CRITICAL,
+                    message="Potential dynamic execution primitive detected in fallback scan",
+                    line=lineno,
+                    file=rel_label,
+                    remediation="Replace dynamic execution with explicit static logic or json.loads().",
+                )
+            )
+        if re.search(r"subprocess\.\w+\([^)]*shell\s*=\s*True|\bos\.(?:system|popen)\s*\(", line):
+            findings.append(
+                Finding(
+                    code="SEC_PY_SHELL_TRUE",
+                    severity=Severity.HIGH,
+                    message="Potential shell-spawning call detected in fallback scan",
+                    line=lineno,
+                    file=rel_label,
+                    remediation="Pass an argv list and set shell=False.",
+                )
+            )
+        if re.search(r"\b(?:pickle|marshal)\.(?:load|loads)\s*\(|\bshelve\.open\s*\(", line):
+            findings.append(
+                Finding(
+                    code="SEC_PY_UNSAFE_DESER",
+                    severity=Severity.CRITICAL,
+                    message="Potential unsafe binary deserialization detected in fallback scan",
+                    line=lineno,
+                    file=rel_label,
+                    remediation="Use JSON or another non-executable serialization format.",
+                )
+            )
+    return findings
+
+
+def _check_newer_python_syntax(source: str) -> tuple[bool, str | None]:
+    """Check if syntax parses cleanly on a newer system ``python3`` binary (e.g. PEP 701)."""
+    py3 = shutil.which("python3")
+    if not py3:
+        return False, None
+    try:
+        if Path(py3).resolve() == Path(sys.executable).resolve():
+            return False, None
+        proc = subprocess.run(
+            [py3, "-I", "-c", "import ast, sys; ast.parse(sys.stdin.read())"],
+            input=source,
+            capture_output=True,
+            text=True,
+            shell=False,
+            timeout=5,
+        )
+        if proc.returncode == 0:
+            ver = subprocess.run(
+                [py3, "-I", "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
+                capture_output=True,
+                text=True,
+                shell=False,
+                timeout=5,
+            ).stdout.strip()
+            return True, ver or "3.12+"
+    except Exception:
+        return False, None
+    return False, None
+
+
 def _scan_python_ast(script_path: Path, rel_label: str, source: str) -> list[Finding]:
     """Inspect a Python script using AST without executing it."""
     findings: list[Finding] = []
     try:
         tree = ast.parse(source, filename=rel_label)
     except SyntaxError as exc:
+        ok_newer, newer_ver = _check_newer_python_syntax(source)
+        if ok_newer:
+            findings.append(
+                Finding(
+                    code="SEC_PY_VERSION_COMPAT",
+                    severity=Severity.INFO,
+                    message=(
+                        f"Script requires Python {newer_ver} syntax ({exc.msg}) "
+                        f"and could not be AST-scanned by Python {sys.version_info.major}.{sys.version_info.minor}"
+                    ),
+                    line=exc.lineno,
+                    file=rel_label,
+                    remediation=f"Run with Python {newer_ver}+ or simplify f-string syntax for Python 3.11.",
+                )
+            )
+            findings.extend(_scan_python_fallback(rel_label, source))
+            return findings
         findings.append(
             Finding(
                 code="SEC_PY_SYNTAX_ERROR",

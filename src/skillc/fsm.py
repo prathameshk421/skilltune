@@ -45,19 +45,15 @@ def sanitize_mermaid_label(text: str, max_len: int = 44) -> str:
     return cleaned or "Step"
 
 
-def _compact_bullets(sec: Section, limit: int = 5) -> list[str]:
+def _extract_raw_bullets(raw_text: str, limit: int) -> list[str]:
     bullets: list[str] = []
-    # Prefer direct bullet/numbered items and explicit script invocations
-    lines = sec.raw_text.splitlines()
     in_fence = False
-    for line in lines:
+    for line in raw_text.splitlines():
         ls = line.strip()
         if ls.startswith("```") or ls.startswith("~~~"):
             in_fence = not in_fence
             continue
-        if in_fence or not ls:
-            continue
-        if ls.startswith("|"):
+        if in_fence or not ls or ls.startswith("|"):
             continue
         m_item = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", ls)
         if m_item:
@@ -66,10 +62,24 @@ def _compact_bullets(sec: Section, limit: int = 5) -> list[str]:
             bullets.append(ls)
         if len(bullets) >= limit:
             break
-    if not bullets and sec.children:
-        for child in sec.children[:limit]:
-            bullets.append(f"{child.title}: follow section rules.")
     return bullets
+
+
+def _compact_bullets(sec: Section, limit: int = 7) -> list[str]:
+    bullets = _extract_raw_bullets(sec.raw_text, limit=limit)
+    if sec.children and len(bullets) < limit:
+        for child in sec.children:
+            if len(bullets) >= limit:
+                break
+            child_items = _extract_raw_bullets(child.raw_text, limit=2)
+            if child_items:
+                summary = " ".join(child_items[:2])
+                bullets.append(f"**{child.title}:** {summary}")
+            elif child.children:
+                grand_items = _extract_raw_bullets(child.children[0].raw_text, limit=1)
+                if grand_items:
+                    bullets.append(f"**{child.title}:** {grand_items[0]}")
+    return bullets[:limit]
 
 
 def _is_mode_section(sec: Section) -> bool:
@@ -250,12 +260,20 @@ def synthesize_fsm(
             short_edge = sanitize_mermaid_label(m_sec.title.split(":", 1)[0], max_len=18)
             edges.append(FSMEdge(src="ROUTE", dst=mid, label=short_edge))
 
+        # Include non-mode core rules sections directly inside APPLY_RULES
+        apply_bullets: list[str] = []
+        for sec in effective_sections:
+            if not _is_mode_section(sec) and sec.role in ("workflow", "vetting", "security"):
+                apply_bullets.extend(_compact_bullets(sec, limit=7))
+        if not apply_bullets:
+            apply_bullets = ["Apply all rules in <constraints> and verify via <verification_gate>."]
+
         nodes.append(
             FSMNode(
                 id="APPLY_RULES",
                 label="Enforce Constraints & Edit",
                 kind="action",
-                state_bullets=["Apply all rules in <constraints> and <output_schema>."],
+                state_bullets=apply_bullets[:8],
                 source_section="constraints",
             )
         )
@@ -298,10 +316,15 @@ def synthesize_fsm(
         elif "writing style" in t_low or "style guide" in t_low:
             # Style rules belong in <constraints> / references/, not duplicate FSM phases
             continue
-        elif sec.role in ("intake", "workflow", "decision_rules", "tracking", "general"):
+        elif sec.role in ("intake", "workflow", "vetting", "decision_rules", "tracking", "general"):
             if t_low == "preamble":
                 continue
             workflow_secs.append(sec)
+
+    # Drop top-level Routine summary when explicit phase sections already represent every step
+    non_routine = [s for s in workflow_secs if s.title.lower() != "routine"]
+    if len(non_routine) >= 3:
+        workflow_secs = non_routine
 
     # Prefer concise phase set when routine exists
     if not workflow_secs:
@@ -311,8 +334,8 @@ def synthesize_fsm(
             if s.role not in ("appendix", "verification", "output_format") and s.title.lower() != "preamble"
         ][:5]
 
-    # Limit FSM action states to at most 6 crisp states for low cognitive load
-    selected_phases = workflow_secs[:6]
+    # Limit FSM action states to at most 7 crisp phases
+    selected_phases = workflow_secs[:7]
 
     nodes.append(
         FSMNode(
@@ -354,7 +377,7 @@ def synthesize_fsm(
                 id=sid,
                 label=sanitize_mermaid_label(sec.title, max_len=38),
                 kind="action",
-                state_bullets=_compact_bullets(sec, limit=5),
+                state_bullets=_compact_bullets(sec, limit=7),
                 source_section=sec.title,
             )
         )

@@ -20,7 +20,7 @@ from skillc.tokens import estimate_tokens
 _HIGH_CRITICALITY_RE = re.compile(
     r"\b(?:security_boundary|untrusted|hard\s+red\s+flag|scam|never\s+fabricate|"
     r"forbidden|hard-banned|verify|verification\s+gate|exact\s+keys|"
-    r"output\s+format|output\s+schema|classification|precedence)\b",
+    r"output\s+format|output\s+schema|classification|precedence|core\s+rules|non-negotiable)\b",
     re.IGNORECASE,
 )
 
@@ -31,25 +31,44 @@ _SECONDARY_TITLE_RE = re.compile(
 )
 
 
-def _tighten_bullet(text: str, max_chars: int = 190) -> str:
+def _full_section_text(sec: Section) -> str:
+    """Recursively assemble full Markdown text of ``sec`` including its children."""
+    parts = [sec.raw_text] if sec.raw_text else []
+    for ch in sec.children:
+        hashes = "#" * min(4, ch.level)
+        parts.append(f"{hashes} {ch.title}\n\n{_full_section_text(ch)}".strip())
+    return "\n\n".join(parts).strip()
+
+
+def _has_large_table(sec: Section) -> bool:
+    if any(isinstance(b, TableBlock) and len(b.rows) >= 6 for b in sec.blocks):
+        return True
+    return any(_has_large_table(ch) for ch in sec.children)
+
+
+def _tighten_bullet(text: str, max_chars: int = 240) -> str:
     """Compress verbose prose bullets while preserving code, thresholds, and URLs."""
     cleaned = re.sub(r"\s+", " ", text).strip()
-    # Keep code/script/URL bullets intact up to generous limit
-    if "`" in cleaned or "http" in cleaned or "scripts/" in cleaned:
+    if cleaned.endswith(":"):
+        cleaned = cleaned[:-1].strip()
+    limit = 340 if ("`" in cleaned or "http" in cleaned or "scripts/" in cleaned) else max_chars
+    if len(cleaned) <= limit:
         return cleaned
-    if len(cleaned) <= max_chars:
-        return cleaned
-    # Cut cleanly at sentence boundary if first 1-2 sentences carry the directive
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    # Avoid splitting on numbered prefixes like "4." or "**4."
+    sentences = [
+        s.strip()
+        for s in re.split(r"(?<!\*\*\d)(?<!\*\*\d\d)(?<!\b\d)(?<=[.!?])\s+", cleaned)
+        if s.strip()
+    ]
     acc: list[str] = []
     for sent in sentences:
         candidate = " ".join([*acc, sent])
-        if acc and len(candidate) > max_chars:
+        if acc and len(candidate) > limit:
             break
         acc.append(sent)
     result = " ".join(acc)
-    if len(result) > max_chars:
-        result = result[: max_chars - 3].rsplit(" ", 1)[0] + "..."
+    if len(result) > limit:
+        result = result[: limit - 3].rsplit(" ", 1)[0] + "..."
     return result
 
 
@@ -58,37 +77,65 @@ def _is_offload_candidate(
     offload_lines: int,
     offload_tokens: int,
 ) -> bool:
-    if sec.role in ("security", "verification", "output_format", "decision_rules"):
+    if sec.role in ("security", "verification", "output_format", "decision_rules", "modes"):
         return False
     if sec.title.lower() in ("preamble", "overview", "routine"):
         return False
 
-    line_count = max(0, sec.end_line - sec.start_line + 1)
-    tok_count = estimate_tokens(sec.raw_text)
+    full_text = _full_section_text(sec)
+    line_count = len(full_text.splitlines())
+    tok_count = estimate_tokens(full_text)
 
-    # Appendix sections (Gmail quirks, Drive uploads, fallback fetching) are always prime offload targets
-    if sec.role == "appendix" and tok_count >= max(80, offload_tokens // 2):
+    if sec.role == "appendix" and tok_count >= max(65, offload_tokens // 3):
         return True
 
-    # Large embedded tables inside workflow/sources sections
-    has_big_table = any(
-        isinstance(b, TableBlock) and len(b.rows) >= 6 for b in sec.blocks
-    )
-    if has_big_table and tok_count >= max(120, offload_tokens // 2):
+    if sec.role == "vetting":
+        # Never offload core scam/vetting thresholds unless purely an oversized secondary table
+        return _has_large_table(sec) and tok_count >= max(offload_tokens * 2, 500)
+
+    if _has_large_table(sec) and tok_count >= max(120, offload_tokens // 2):
         return True
 
     if _SECONDARY_TITLE_RE.search(sec.title) and tok_count >= max(110, offload_tokens // 2):
         return True
 
-    # General large section threshold (only when not purely critical safety/schema prose)
     if (line_count >= offload_lines or tok_count >= offload_tokens) and not (
         _HIGH_CRITICALITY_RE.search(sec.title)
     ):
-        # Protect concise intake/workflow cores unless truly oversized
         if tok_count >= offload_tokens or line_count >= int(offload_lines * 1.4):
             return True
 
     return False
+
+
+def _clean_ref_filename(base: str, used_names: set[str]) -> str:
+    stripped = re.sub(r"\s*\([^)]*\)", "", base).strip()
+    slug = slugify(stripped or base)
+    if len(slug) > 36 and "-" in slug[:36]:
+        slug = slug[:36].rsplit("-", 1)[0]
+    else:
+        slug = slug[:36]
+    slug = slug.strip("-") or "reference"
+    cand = f"{slug}.md"
+    idx = 2
+    while cand in used_names:
+        cand = f"{slug}-{idx}.md"
+        idx += 1
+    used_names.add(cand)
+    return cand
+
+
+def _unwrap_h1_sections(sections: list[Section]) -> list[Section]:
+    if len(sections) == 1 and sections[0].level == 1 and sections[0].children:
+        return sections[0].children
+    if (
+        len(sections) >= 2
+        and sections[0].title == "Preamble"
+        and sections[1].level == 1
+        and sections[1].children
+    ):
+        return sections[1].children
+    return sections
 
 
 def _collect_offloads(
@@ -101,36 +148,18 @@ def _collect_offloads(
     section_to_refs: dict[str, list[str]] = {}
     used_names: set[str] = set()
 
-    def _unique_filename(base: str) -> str:
-        slug = slugify(base)[:40] or "reference"
-        cand = f"{slug}.md"
-        idx = 2
-        while cand in used_names:
-            cand = f"{slug}-{idx}.md"
-            idx += 1
-        used_names.add(cand)
-        return cand
+    effective = _unwrap_h1_sections(sections)
 
-    for sec in sections:
+    for sec in effective:
         if _is_offload_candidate(sec, offload_lines=offload_lines, offload_tokens=offload_tokens):
-            fname = _unique_filename(sec.title)
-            body = sec.raw_text
-            # Include child sections inside the offloaded reference file
-            if sec.children:
-                parts = [body] if body else []
-                for ch in sec.children:
-                    parts.append(f"## {ch.title}\n\n{ch.raw_text}".strip())
-                full_content = f"# {sec.title}\n\n" + "\n\n".join(parts)
-            else:
-                full_content = f"# {sec.title}\n\n{body}".strip()
-
-            summary = f"Detailed guidance and reference tables for {sec.title}."
+            fname = _clean_ref_filename(sec.title, used_names)
+            full_content = f"# {sec.title}\n\n{_full_section_text(sec)}".strip()
             offloads.append(
                 OffloadedReference(
                     filename=fname,
                     title=sec.title,
-                    summary=summary,
-                    content=full_content.strip() + "\n",
+                    summary=f"Detailed guidance and reference tables for {sec.title}.",
+                    content=full_content + "\n",
                     source_section=sec.title,
                     tokens_saved=estimate_tokens(full_content),
                 )
@@ -138,22 +167,16 @@ def _collect_offloads(
             section_to_refs.setdefault(sec.title, []).append(f"references/{fname}")
             continue
 
-        # Check children independently if parent was kept inline
         for ch in sec.children:
             if _is_offload_candidate(ch, offload_lines=offload_lines, offload_tokens=offload_tokens):
-                fname = _unique_filename(ch.title)
-                full_content = f"# {ch.title}\n\n{ch.raw_text}".strip()
-                if ch.children:
-                    sub_parts = [full_content]
-                    for grand in ch.children:
-                        sub_parts.append(f"## {grand.title}\n\n{grand.raw_text}".strip())
-                    full_content = "\n\n".join(sub_parts)
+                fname = _clean_ref_filename(ch.title, used_names)
+                full_content = f"# {ch.title}\n\n{_full_section_text(ch)}".strip()
                 offloads.append(
                     OffloadedReference(
                         filename=fname,
                         title=ch.title,
                         summary=f"Reference details for {ch.title}.",
-                        content=full_content.strip() + "\n",
+                        content=full_content + "\n",
                         source_section=ch.title,
                         tokens_saved=estimate_tokens(full_content),
                     )
@@ -162,6 +185,14 @@ def _collect_offloads(
                 section_to_refs.setdefault(ch.title, []).append(f"references/{fname}")
 
     return offloads, section_to_refs
+
+
+def _is_emitted_node(node: FSMNode) -> bool:
+    if node.kind == "terminal" or node.id == "VERIFY":
+        return False
+    if node.kind == "decision" and not node.state_bullets and not node.ref_pointers:
+        return False
+    return True
 
 
 def _rewrite_state_bullets(
@@ -174,7 +205,6 @@ def _rewrite_state_bullets(
     cleaned: list[str] = []
     seen: set[str] = set()
     for b in node.state_bullets:
-        # Guard against partial preflight checklists
         if "preflight_checklist" in b.lower() or "preflight checklist" in b.lower():
             continue
         tight = _tighten_bullet(b)
@@ -184,21 +214,26 @@ def _rewrite_state_bullets(
             cleaned.append(tight)
 
     refs = list(node.ref_pointers)
-    for ptr in section_to_refs.get(node.source_section, []):
-        if ptr not in refs:
-            refs.append(ptr)
+    if node.source_section:
+        for ptr in section_to_refs.get(node.source_section, []):
+            if ptr not in refs:
+                refs.append(ptr)
 
-    # Also attach existing static reference docs mentioned in source text
-    for existing_ref in ir.existing_references:
-        ref_norm = existing_ref if existing_ref.startswith("references/") else f"references/{existing_ref}"
-        base_name = existing_ref.split("/")[-1]
-        if any(base_name in b for b in cleaned) or node.source_section.lower() in base_name:
-            if ref_norm not in refs:
-                refs.append(ref_norm)
+    # Attach existing static reference docs only to real non-terminal/non-decision nodes
+    if node.source_section and len(node.source_section) >= 3 and node.kind not in ("terminal", "decision"):
+        for existing_ref in ir.existing_references:
+            ref_norm = (
+                existing_ref if existing_ref.startswith("references/") else f"references/{existing_ref}"
+            )
+            base_name = existing_ref.split("/")[-1].lower()
+            if any(base_name in b.lower() for b in cleaned) or (
+                node.source_section.lower() in base_name
+            ):
+                if ref_norm not in refs:
+                    refs.append(ref_norm)
 
-    # If this node owns an offloaded section and bullets are sparse, summarize clearly
-    if refs and len(cleaned) > 3:
-        cleaned = cleaned[:3]
+    if refs and len(cleaned) > min(4, max_bullets):
+        cleaned = cleaned[: min(4, max_bullets)]
 
     node.state_bullets = cleaned[:max_bullets]
     node.ref_pointers = refs
@@ -214,7 +249,7 @@ def optimize_ir(
     eff_lines = offload_lines
     eff_tokens = offload_tokens
     eff_fm_tokens = max_frontmatter_tokens
-    max_bullets = 5
+    max_bullets = 6
 
     if ir.profile == Profile.COMPACT:
         eff_lines = min(offload_lines, 12)
@@ -222,16 +257,14 @@ def optimize_ir(
         eff_fm_tokens = min(max_frontmatter_tokens, 75)
         max_bullets = 4
     elif ir.profile == Profile.SMALL_MODEL:
-        eff_fm_tokens = min(max_frontmatter_tokens, 75)
-        max_bullets = 5
+        eff_fm_tokens = min(max_frontmatter_tokens, 80)
+        max_bullets = 7
 
-    # 1. Compress frontmatter description for progressive disclosure
     ir.frontmatter.description = compress_description(
         ir.frontmatter.description,
         max_tokens=eff_fm_tokens,
     )
 
-    # 2. Offload oversized tables / auxiliary prose sections to references/
     offloads, section_to_refs = _collect_offloads(
         ir.sections,
         offload_lines=eff_lines,
@@ -239,49 +272,44 @@ def optimize_ir(
     )
     ir.offloaded_references = offloads
 
-    # Keep standalone appendix offloads discoverable from the final action or start node
-    orphan_refs: list[str] = []
-    assigned_refs = {r for rlist in section_to_refs.values() for r in rlist}
-    for off in offloads:
-        rel = f"references/{off.filename}"
-        if rel not in assigned_refs:
-            orphan_refs.append(rel)
-
-    # 3. Synthesize Mermaid FSM
     ir.fsm = synthesize_fsm(
         ir.sections,
         ir.decision_rules,
         has_verification_gate=True,
     )
 
-    # 4. Optimize state bullets and bind reference pointers
     for node in ir.fsm.nodes:
         _rewrite_state_bullets(node, ir, section_to_refs, max_bullets=max_bullets)
 
-    # Attach any appendix-only references (e.g. Gmail/Drive guides) to the final action state
-    if orphan_refs:
-        action_nodes = [n for n in ir.fsm.nodes if n.kind == "action"]
-        target_node = action_nodes[-1] if action_nodes else ir.fsm.nodes[0]
-        for rel in orphan_refs:
-            if rel not in target_node.ref_pointers:
-                target_node.ref_pointers.append(rel)
+    # Ensure EVERY offloaded ref and existing static reference is linked in an emitted node
+    emitted_nodes = [n for n in ir.fsm.nodes if _is_emitted_node(n)]
+    emitted_refs = {r for n in emitted_nodes for r in n.ref_pointers}
+    fallback_nodes = [n for n in emitted_nodes if n.kind == "action"] or emitted_nodes
 
-    # Attach companion root docs (e.g. sources.md -> references/sources.md) to discovery/workflow state
+    for off in offloads:
+        rel = f"references/{off.filename}"
+        if rel not in emitted_refs and fallback_nodes:
+            target = fallback_nodes[-1]
+            target.ref_pointers.append(rel)
+            emitted_refs.add(rel)
+
     for existing_ref in ir.existing_references:
-        ref_norm = existing_ref if existing_ref.startswith("references/") else f"references/{existing_ref}"
-        attached = any(ref_norm in n.ref_pointers for n in ir.fsm.nodes)
-        if not attached:
+        ref_norm = (
+            existing_ref if existing_ref.startswith("references/") else f"references/{existing_ref}"
+        )
+        if ref_norm not in emitted_refs and fallback_nodes:
             workflow_nodes = [
-                n for n in ir.fsm.nodes
-                if n.kind == "action" and any(k in n.label.lower() for k in ("source", "discover", "rule", "workflow"))
+                n
+                for n in fallback_nodes
+                if any(
+                    k in n.label.lower()
+                    for k in ("source", "discover", "rule", "workflow", "enforce", "constraint")
+                )
             ]
-            target_node = workflow_nodes[0] if workflow_nodes else next(
-                (n for n in ir.fsm.nodes if n.kind == "action"), None
-            )
-            if target_node is not None:
-                target_node.ref_pointers.append(ref_norm)
+            target = workflow_nodes[0] if workflow_nodes else fallback_nodes[0]
+            target.ref_pointers.append(ref_norm)
+            emitted_refs.add(ref_norm)
 
-    # Ensure output template doesn't bloat SKILL.md if unusually huge
     if ir.output_template and len(ir.output_template.splitlines()) > 35:
         ir.offloaded_references.append(
             OffloadedReference(

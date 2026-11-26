@@ -50,9 +50,11 @@ _USE_NOT_RE = re.compile(
 
 def _classify_section(sec: Section) -> str:
     title = sec.title.lower()
-    if any(k in title for k in ("security", "scam", "vetting", "integrity")):
-        if "standalone" in title:
-            return "standalone_branch"
+    if "standalone" in title:
+        return "standalone_branch"
+    if any(k in title for k in ("scam", "vetting")):
+        return "vetting"
+    if any(k in title for k in ("security", "integrity")):
         return "security"
     if any(k in title for k in ("step 0", "know the user", "profile", "intake")):
         return "intake"
@@ -64,8 +66,6 @@ def _classify_section(sec: Section) -> str:
         return "output_format"
     if any(k in title for k in ("verification", "tdd_gate", "gate")):
         return "verification"
-    if "standalone" in title:
-        return "standalone_branch"
     if any(k in title for k in ("history", "tracking", "watch")):
         return "tracking"
     if any(
@@ -195,9 +195,16 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
             tail = m_fw.group(1)
             # Exclude lines purely about em-dashes or raw CLI flags
             if "em-dash" not in tail.lower() and "em dash" not in tail.lower():
-                tokens = [g1 or g2 for g1, g2 in _QUOTED_OR_TICKED_RE.findall(tail)]
-                if not tokens and "," in tail:
-                    tokens = [part.strip() for part in tail.split(",")]
+                # Drop tokens qualified by conditional exceptions like "`orchestrated` (unless ...)"
+                tail_clean = re.sub(
+                    r"[`\"“]?[A-Za-z0-9_-]+[`\"”]?\s*\([^)]*\bunless\b[^)]*\)",
+                    "",
+                    tail,
+                    flags=re.IGNORECASE,
+                )
+                tokens = [g1 or g2 for g1, g2 in _QUOTED_OR_TICKED_RE.findall(tail_clean)]
+                if not tokens and "," in tail_clean:
+                    tokens = [part.strip() for part in tail_clean.split(",")]
                 for tok in tokens:
                     cleaned = _clean_forbidden_token(tok)
                     if cleaned:
@@ -253,6 +260,10 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
         lower_body,
     ):
         spec.forbid_em_dash = True
+
+    if re.search(r"ban\s+em\s+dashes\s+in\s+drafts", lower_body):
+        spec.draft_forbid_em_dash = True
+        spec.forbid_em_dash = False
 
     if re.search(r"(?:ban|no|never\s+include)\s+raw\s+cli\s+flags", lower_body):
         spec.forbid_cli_flags = True
@@ -342,60 +353,85 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
         sorted_fields.extend(re.findall(r"`([^`]+)`", m_sorted_line.group(1)))
     spec.json_sorted_list_fields = _dedup_preserve(sorted_fields)
 
-    # 9. Draft / output numeric limits
+    # 9. Draft / output numeric limits (strip bold/backticks before matching labels)
+    clean_lower = re.sub(r"[*`]+", "", lower_body)
     m_email_words = re.search(
         r"(?:email|outreach\s+email\s+limit)\s*:\s*(?:under|max|at most)\s+(\d+)\s+words",
-        lower_body,
+        clean_lower,
     )
     if m_email_words:
         spec.draft_max_words = int(m_email_words.group(1))
 
-    m_note_chars = re.search(r"(\d+)\s+characters?\s*(?:max\b)?|max\s+(\d+)\s+characters?", lower_body)
+    m_note_chars = re.search(
+        r"(\d+)\s+characters?\s*(?:max\b)?|max\s+(\d+)\s+characters?",
+        clean_lower,
+    )
     if m_note_chars:
         spec.draft_max_chars = int(m_note_chars.group(1) or m_note_chars.group(2))
 
     m_sent_words = re.search(
         r"(?:at\s+most|<=)\s*(\d+)\s+words(?:\s+in\s+(?:instructions|descriptions)|,\s*active\s+voice)",
-        lower_body,
+        clean_lower,
     )
     if m_sent_words:
         spec.draft_max_sentence_words = int(m_sent_words.group(1))
 
-    # 10. Existing validator scripts in verification sections
+    # 10. Existing validator scripts in verification sections (preserve full command + flags)
     flat = _flatten_sections(sections)
-    ver_texts = [s.raw_text for s in flat if s.role == "verification"]
-    if ver_texts:
-        spec.existing_validators = extract_script_invocations("\n".join(ver_texts))
+    ver_cmds: list[str] = []
+    for s in flat:
+        if s.role != "verification":
+            continue
+        for blk in s.blocks:
+            if blk.kind == "code":
+                for cl in blk.code.splitlines():
+                    cs = cl.strip()
+                    if re.match(r"^python3?\s+", cs) and ".py" in cs:
+                        normalized = re.sub(r"\S*?(scripts/[A-Za-z0-9_.-]+\.py)", r"\1", cs)
+                        normalized = re.sub(r"^python3?\s+(?:-I\s+)?", "", normalized)
+                        if not normalized.startswith(("validate.py", "scripts/validate.py")):
+                            ver_cmds.append(normalized)
+        if not ver_cmds:
+            for inv in extract_script_invocations(s.raw_text):
+                norm = re.sub(r"^\S*?(scripts/[A-Za-z0-9_.-]+\.py)", r"\1", inv)
+                ver_cmds.append(norm)
+    spec.existing_validators = _dedup_preserve(ver_cmds)
 
     return spec
 
 
 def _extract_decision_rules(sections: list[Section]) -> list[DecisionRule]:
-    """Extract ordered classification/precedence or vetting threshold rules."""
+    """Extract ordered classification/precedence rules from decision_rules sections."""
     rules: list[DecisionRule] = []
     flat = _flatten_sections(sections)
 
     for sec in flat:
-        if sec.role not in ("decision_rules", "security"):
+        if sec.role != "decision_rules":
             continue
-        # Look for ordered precedence rules ("1. **Name:** If ... classify as ...")
         for line in sec.raw_text.splitlines():
             m = re.match(r"^\s*(\d+)\.\s+\*\*([^*]+?)(?::)?\*\*\s*:?\s*(.+)$", line.strip())
-            if m:
-                order = int(m.group(1))
-                name = m.group(2).strip().rstrip(":")
-                rest = m.group(3).strip()
-                # Split condition vs action at first comma or sentence if "If ...,"
-                cond = rest
-                action = ""
-                m_if = re.match(r"^(If\s+[^,]+?),\s*(.+)$", rest, re.IGNORECASE)
-                if m_if:
-                    cond = m_if.group(1).strip()
-                    action = m_if.group(2).strip()
-                else:
-                    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", rest, maxsplit=1)]
-                    cond = parts[0]
-                    action = parts[1] if len(parts) > 1 else rest
+            if not m:
+                continue
+            order = int(m.group(1))
+            name = m.group(2).strip().rstrip(":")
+            rest = m.group(3).strip()
+            cond = rest
+            action = ""
+            m_if = re.match(r"^((?:If\s+[^,]+?|Otherwise)),\s*(.+)$", rest, re.IGNORECASE)
+            if m_if:
+                cond = m_if.group(1).strip()
+                action = m_if.group(2).strip()
+            else:
+                parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", rest, maxsplit=1)]
+                if len(parts) < 2 or not parts[1]:
+                    continue
+                cond, action = parts[0], parts[1]
+            if (
+                len(name) >= 3
+                and len(cond.strip("().")) >= 8
+                and cond != action
+                and not action.endswith(":")
+            ):
                 rules.append(
                     DecisionRule(
                         order=order,
@@ -449,7 +485,7 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
     if not untrusted_surfaces:
         untrusted_surfaces = ["external user-supplied inputs and fetched documents"]
 
-    # Collect explicit security and integrity rules
+    # Collect explicit security and integrity rules (prioritize non-negotiable integrity/fee lines)
     sec_rules: list[str] = []
     for sec in _flatten_sections(sections):
         if sec.role == "security":
@@ -457,14 +493,14 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
                 ls = line.strip()
                 if ls.startswith(("-", "*")) or _SECURITY_LINE_RE.search(ls):
                     clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
-                    if clean and len(clean) <= 220:
+                    if clean and len(clean) <= 240:
                         sec_rules.append(clean)
         else:
             for line in sec.raw_text.splitlines():
                 ls = line.strip()
-                if _SECURITY_LINE_RE.search(ls):
+                if _SECURITY_LINE_RE.search(ls) and not ls.startswith("#"):
                     clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
-                    if clean and len(clean) <= 220:
+                    if clean and len(clean) <= 240:
                         sec_rules.append(clean)
     sec_rules = _dedup_preserve(sec_rules)[:10]
 
@@ -485,6 +521,23 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
                         clean = line.strip()
                         if clean:
                             output_rules.append(clean)
+
+    # If template explicitly uses em-dash while skill bans em-dash in drafts/style, scope em-dash ban to drafts
+    joined_templates = "\n\n".join(output_templates)
+    if constraints.forbid_em_dash and "—" in joined_templates:
+        constraints.forbid_em_dash = False
+        constraints.draft_forbid_em_dash = True
+
+    # Collect verification rules/checklists alongside existing validator commands
+    ver_rules: list[str] = []
+    for sec in _flatten_sections(sections):
+        if sec.role == "verification":
+            for line in sec.raw_text.splitlines():
+                ls = line.strip()
+                m_item = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", ls)
+                if m_item:
+                    ver_rules.append(m_item.group(1).strip())
+    ver_rules = _dedup_preserve(ver_rules)[:8]
 
     # Core constraints: hard DO/NEVER rules not belonging strictly to output schema
     core_constraints: list[str] = []
@@ -507,8 +560,9 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
         decision_rules=decision_rules,
         core_constraints=core_constraints,
         constraints=constraints,
-        output_template="\n\n".join(output_templates),
+        output_template=joined_templates,
         output_rules=_dedup_preserve(output_rules)[:14],
+        verification_rules=ver_rules,
         scripts=scripts,
         existing_references=existing_refs,
         skipped_runtime_files=skipped_runtime,

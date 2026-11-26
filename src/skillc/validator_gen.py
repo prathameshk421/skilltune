@@ -29,6 +29,24 @@ _HREF_RE = re.compile(r"\\href\{[^}]*\}")
 _CLI_FLAG_RE = re.compile(r"(?<![A-Za-z0-9-])--[a-z][a-z0-9-]{2,}")
 
 
+def _strip_tex_comments_and_preamble(text: str) -> str:
+    if r"\begin{document}" not in text:
+        return text
+    lines = text.splitlines()
+    out: list[str] = []
+    in_body = False
+    for line in lines:
+        if not in_body:
+            if r"\begin{document}" in line:
+                in_body = True
+            out.append("")
+            continue
+        # Strip LaTeX % comments (preserve escaped \%)
+        cleaned = re.split(r"(?<!\\)%", line, maxsplit=1)[0]
+        out.append(cleaned)
+    return "\n".join(out)
+
+
 def _strip_fences(text: str) -> str:
     out: list[str] = []
     in_fence = False
@@ -223,7 +241,11 @@ def _check_draft_limits(
                 f"DRAFT_WORDS: Draft block {idx} has {len(words)} words (limit {max_words}) -> FIX: Trim block {idx} under {max_words} words."
             )
         if max_chars and "connection note" in chunk.lower():
-            m_note = re.search(r"connection note[^:\n]*:\s*(.+)", chunk, re.IGNORECASE)
+            m_note = re.search(
+                r"connection note[^:\n]*:\s*(?:\n\s*)?([^\n]+)",
+                chunk,
+                re.IGNORECASE,
+            )
             if m_note and len(m_note.group(1).strip().strip('"`')) > max_chars:
                 note_len = len(m_note.group(1).strip().strip('"`'))
                 failures.append(
@@ -247,7 +269,8 @@ def validate_text(
     override_max_chars: int | None = None,
 ) -> list[str]:
     failures: list[str] = []
-    no_fence = _strip_fences(text)
+    prose_text = _strip_tex_comments_and_preamble(text)
+    no_fence = _strip_fences(prose_text)
 
     if mode == "full":
         if SPEC.get("forbid_h1"):
@@ -290,17 +313,20 @@ def validate_text(
 
     failures.extend(
         _check_forbidden_words(
-            text,
+            prose_text,
             SPEC.get("forbidden_words") or [],
             SPEC.get("word_replacements") or {},
             bool(SPEC.get("check_forbidden_in_code", False)),
         )
     )
-    failures.extend(_check_forbidden_substrings(text, SPEC.get("forbidden_substrings") or []))
+    failures.extend(_check_forbidden_substrings(prose_text, SPEC.get("forbidden_substrings") or []))
+    forbid_em = bool(SPEC.get("forbid_em_dash", False)) or (
+        mode == "draft" and bool(SPEC.get("draft_forbid_em_dash", False))
+    )
     failures.extend(
         _check_em_dashes(
-            text,
-            bool(SPEC.get("forbid_em_dash", False)),
+            prose_text,
+            forbid_em,
             SPEC.get("max_em_dashes"),
         )
     )

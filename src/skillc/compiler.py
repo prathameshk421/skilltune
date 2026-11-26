@@ -11,6 +11,7 @@ from skillc.emitter import emit_skill_md
 from skillc.linter import lint_skill, lint_skill_text
 from skillc.models import CompileResult, DiffReport, Profile, SkillIR
 from skillc.optimizer import optimize_ir
+from skillc.parser import extract_script_invocations
 from skillc.security import (
     audit_skill,
     ensure_within_root,
@@ -25,7 +26,7 @@ from skillc.validator_gen import generate_validator_script
 
 
 def _compute_constraint_preservation(orig_ir: SkillIR, comp_ir: SkillIR) -> tuple[float, list[str]]:
-    """Measure % of deterministic constraints from original skill retained in compiled skill."""
+    """Measure % of deterministic constraints and referenced scripts retained in compiled skill."""
     orig = orig_ir.constraints
     comp = comp_ir.constraints
 
@@ -60,12 +61,26 @@ def _compute_constraint_preservation(orig_ir: SkillIR, comp_ir: SkillIR) -> tupl
         checks.append(("forbid_h1", comp.forbid_h1))
     if orig.forbid_em_dash:
         checks.append(("forbid_em_dash", comp.forbid_em_dash))
+    if orig.draft_forbid_em_dash:
+        checks.append(("draft_forbid_em_dash", comp.draft_forbid_em_dash or comp.forbid_em_dash))
     if orig.forbid_cli_flags:
         checks.append(("forbid_cli_flags", comp.forbid_cli_flags))
     if orig.draft_max_words:
         checks.append((f"draft_max_words:{orig.draft_max_words}", comp.draft_max_words == orig.draft_max_words))
     if orig.draft_max_chars:
         checks.append((f"draft_max_chars:{orig.draft_max_chars}", comp.draft_max_chars == orig.draft_max_chars))
+
+    # Also verify script invocations in SKILL.md survived into compiled SKILL.md or references/
+    comp_corpus = comp_ir.raw_text
+    comp_root = comp_ir.source_path if comp_ir.source_path.is_dir() else comp_ir.source_path.parent
+    refs_dir = comp_root / "references"
+    if refs_dir.is_dir():
+        for rf in sorted(refs_dir.glob("*.md")):
+            comp_corpus += "\n" + rf.read_text(encoding="utf-8", errors="replace")
+
+    for inv in extract_script_invocations(orig_ir.raw_text):
+        script_name = Path(inv).name
+        checks.append((f"script_ref:{script_name}", script_name in comp_corpus))
 
     if not checks:
         return 100.0, []

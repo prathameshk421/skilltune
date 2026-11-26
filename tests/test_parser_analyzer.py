@@ -63,7 +63,7 @@ def test_multi_mode_and_bloated_playbook_extraction() -> None:
     assert "spearheaded" in doc_ir.constraints.forbidden_words
     assert doc_ir.constraints.forbid_cli_flags is True
     assert doc_ir.constraints.max_em_dashes == 2
-    assert "scripts/check_doc.py" in doc_ir.constraints.existing_validators
+    assert any("scripts/check_doc.py" in v for v in doc_ir.constraints.existing_validators)
 
     pb_ir = analyze_skill(FIXTURES / "bloated_playbook")
     assert pb_ir.constraints.draft_max_words == 130

@@ -248,13 +248,51 @@ def compress_description(desc: str, max_tokens: int = 80) -> str:
     core_lead = re.sub(r"\s*\([^)]{25,}\)", "", core_lead).strip()
     core_lead = re.sub(r"\s+", " ", core_lead).rstrip(".,;:") + "."
 
+    _TRAILING_STOP_WORDS = frozenset(
+        {
+            "a",
+            "an",
+            "the",
+            "and",
+            "or",
+            "but",
+            "if",
+            "whether",
+            "for",
+            "of",
+            "to",
+            "in",
+            "on",
+            "with",
+            "by",
+            "from",
+            "as",
+            "that",
+            "which",
+            "who",
+            "where",
+            "when",
+            "whenever",
+        }
+    )
+
     def _fit_words(text: str, budget: int) -> str:
         words = text.split()
         while words and estimate_tokens(" ".join(words)) > budget:
             words.pop()
+        # Trim back across dangling connectors/articles or unclosed parens
+        while len(words) > 3:
+            last = words[-1].rstrip(",;:-/").lower()
+            if last in _TRAILING_STOP_WORDS or words[-1].endswith(("(", "/", "-")):
+                words.pop()
+            else:
+                break
         if not words:
             return ""
-        out = " ".join(words).rstrip(",;:")
+        out = " ".join(words).rstrip(",;:-/")
+        # Prefer ending at a clean comma/clause boundary if very close to tail
+        if "," in out and out.count("(") != out.count(")"):
+            out = out.rsplit("(", 1)[0].rstrip(",;:-/ ")
         if not out.endswith((".", "!", "?")):
             out += "."
         return out
