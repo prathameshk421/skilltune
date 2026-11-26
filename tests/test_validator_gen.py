@@ -18,6 +18,8 @@ def _run_val(val_script: Path, target: Path, *extra: str) -> subprocess.Complete
         [sys.executable, "-I", str(val_script), str(target), *extra],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         shell=False,
         timeout=20,
     )

@@ -25,6 +25,8 @@ def _cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         shell=False,
         timeout=30,
     )

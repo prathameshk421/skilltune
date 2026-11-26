@@ -21,7 +21,33 @@
 
 ## 2. Install `skillc`
 
-Run these commands from the repository root:
+Choose one install method:
+
+### Option A: Global CLI Tool (`uv` or `pipx`)
+
+Install `skillc` globally without cloning the repository:
+
+```bash
+uv tool install git+https://github.com/prathameshk421/skillc.git
+```
+
+Or with `pipx`:
+
+```bash
+pipx install git+https://github.com/prathameshk421/skillc.git
+```
+
+### Option B: Standalone Zipapp (`skillc.pyz`)
+
+Download `skillc.pyz` from GitHub Releases. Run it directly with Python 3.10 or newer:
+
+```bash
+python3 skillc.pyz ./my-skill
+```
+
+### Option C: Local Editable Source Install
+
+Run these commands inside a cloned repository:
 
 ```bash
 python3 -m venv .venv
@@ -38,6 +64,7 @@ pip install -e ".[dev]"
 Confirm the command works:
 
 ```bash
+skillc --version
 skillc --help
 ```
 

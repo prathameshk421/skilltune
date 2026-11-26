@@ -37,7 +37,10 @@ def test_symlink_escape_rejected(tmp_path: Path) -> None:
     )
     refs = skill_dir / "references"
     refs.mkdir()
-    (refs / "leak.md").symlink_to(outside)
+    try:
+        (refs / "leak.md").symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable on this platform: {exc}")
 
     rep = audit_skill(skill_dir)
     assert any(f.code == "SEC_SYMLINK_ESCAPE" for f in rep.findings)
@@ -129,7 +132,10 @@ def test_parser_html_tags_and_compiler_runtime_symlink_and_collision(tmp_path: P
     (src / "references").mkdir(parents=True)
     outside = tmp_path / "outside_bin"
     outside.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
-    (src / ".venv" / "bin" / "python3").symlink_to(outside)
+    try:
+        (src / ".venv" / "bin" / "python3").symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable on this platform: {exc}")
     (src / "references" / "style-guide.md").write_text("ORIGINAL STYLE GUIDE\n", encoding="utf-8")
     big_bullets = "\n".join(f"- Rule item {i}: always validate carefully." for i in range(30))
     (src / "SKILL.md").write_text(

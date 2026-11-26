@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from skillc import __version__
 from skillc.analyzer import analyze_skill
 from skillc.compiler import compile_skill, diff_skills, validate_output
 from skillc.discovery import (
@@ -507,6 +508,12 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"skillc {__version__}",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_comp = sub.add_parser("compile", help="Compile a SKILL.md, directory, or skills folder.")
@@ -612,6 +619,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if not raw_argv:
         if argv is None and sys.stdin.isatty() and sys.stdout.isatty():

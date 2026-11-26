@@ -92,6 +92,8 @@ Built orchestration---one em-dash and orchestrated container pipelines.
         [sys.executable, "-I", res.validator_path, str(tex)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         shell=False,
         timeout=20,
     )
@@ -146,6 +148,8 @@ One line each.
         [sys.executable, "-I", res.validator_path, str(full_out), "--mode", "full"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         shell=False,
         timeout=20,
     )
@@ -165,6 +169,8 @@ One line each.
         [sys.executable, "-I", res.validator_path, str(draft_out), "--mode", "draft"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         shell=False,
         timeout=20,
     )
@@ -247,6 +253,8 @@ Built Graphiti/FalkorDB, AuditKit, and AgentTune using io.Pipe and SQLite VM ste
         [sys.executable, "-I", res.validator_path, str(bad_tex)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         shell=False,
         timeout=20,
     )
@@ -277,6 +285,8 @@ Built temporal knowledge graph memory and streamed pipeline isolation for US onl
         [sys.executable, "-I", res.validator_path, str(good_tex)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         shell=False,
         timeout=20,
     )

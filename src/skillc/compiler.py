@@ -145,7 +145,7 @@ def _safe_copy_package_assets(
         if is_runtime_or_sensitive_file(rel):
             if not copy_runtime:
                 if item.is_file() or item.is_symlink():
-                    skipped_runtime.append(str(rel))
+                    skipped_runtime.append(rel.as_posix())
                 continue
 
         if item.is_symlink():
@@ -156,7 +156,7 @@ def _safe_copy_package_assets(
         # Map root companion .md docs (e.g. sources.md) into references/
         if rel.parts[0] == "scripts":
             target_rel = rel
-            copied_scripts.append(str(target_rel))
+            copied_scripts.append(target_rel.as_posix())
         elif rel.parts[0] == "references":
             target_rel = rel
         elif len(rel.parts) == 1 and item.suffix.lower() == ".md":
@@ -169,7 +169,7 @@ def _safe_copy_package_assets(
         dest_file = ensure_within_root(dest_root / target_rel, dest_root)
         dest_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(item, dest_file)
-        written.append(str(target_rel))
+        written.append(target_rel.as_posix())
 
     return written, copied_scripts, skipped_runtime
 
@@ -267,12 +267,13 @@ def compile_skill(
     # Write offloaded references (avoid overwriting if collision with existing user doc)
     for ref in ir.offloaded_references:
         ref_rel = Path("references") / ref.filename
+        ref_rel_str = ref_rel.as_posix()
         ref_dest = ensure_within_root(dest / ref_rel, dest)
         ref_dest.parent.mkdir(parents=True, exist_ok=True)
         ref_dest.write_text(ref.content, encoding="utf-8")
-        offloaded_files.append(str(ref_rel))
-        if str(ref_rel) not in written_files:
-            written_files.append(str(ref_rel))
+        offloaded_files.append(ref_rel_str)
+        if ref_rel_str not in written_files:
+            written_files.append(ref_rel_str)
 
     # Write generated validator script with executable permissions
     val_dest = ensure_within_root(dest / validator_rel, dest)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 import shutil
 import subprocess
@@ -252,11 +253,15 @@ def _check_newer_python_syntax(source: str) -> tuple[bool, str | None]:
     try:
         if Path(py3).resolve() == Path(sys.executable).resolve():
             return False, None
+        utf8_env = {**os.environ, "PYTHONUTF8": "1"}
         proc = subprocess.run(
             [py3, "-I", "-c", "import ast, sys; ast.parse(sys.stdin.read())"],
             input=source,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=utf8_env,
             shell=False,
             timeout=5,
         )
@@ -265,6 +270,9 @@ def _check_newer_python_syntax(source: str) -> tuple[bool, str | None]:
                 [py3, "-I", "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=utf8_env,
                 shell=False,
                 timeout=5,
             ).stdout.strip()
@@ -748,7 +756,7 @@ def audit_skill(path: Path) -> AuditReport:
             candidate_files.append(skill_md)
 
     for fpath in candidate_files:
-        rel_label = str(fpath.relative_to(root)) if is_dir else fpath.name
+        rel_label = fpath.relative_to(root).as_posix() if is_dir else fpath.name
         if is_dir and is_runtime_or_sensitive_file(Path(rel_label)):
             continue
         suffix = fpath.suffix.lower()
@@ -831,6 +839,9 @@ def run_validator_safely(
         cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, "PYTHONUTF8": "1"},
         shell=False,
         timeout=timeout,
     )

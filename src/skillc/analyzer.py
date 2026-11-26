@@ -524,12 +524,12 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
                 except ValueError:
                     continue
             if is_runtime_or_sensitive_file(rel):
-                skipped_runtime.append(str(rel))
+                skipped_runtime.append(rel.as_posix())
                 continue
             if rel.parts[0] == "scripts":
-                scripts.append(str(rel))
+                scripts.append(rel.as_posix())
             elif rel.parts[0] == "references" or (len(rel.parts) == 1 and item.suffix.lower() == ".md"):
-                existing_refs.append(str(rel))
+                existing_refs.append(rel.as_posix())
     else:
         scripts = extract_script_invocations(body)
 
