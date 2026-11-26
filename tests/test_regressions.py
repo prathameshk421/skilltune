@@ -172,3 +172,112 @@ One line each.
     assert "DRAFT_WORDS" in p_draft.stdout
     assert "DRAFT_CHARS" in p_draft.stdout
     assert "FORBIDDEN_EM_DASH" in p_draft.stdout
+
+
+def test_non_offloaded_core_rules_layout_and_slash_dot_tokens(tmp_path: Path) -> None:
+    src = tmp_path / "resume_like"
+    (src / "references").mkdir(parents=True)
+    (src / "references" / "style-guide.md").write_text("# Style Guide\nExamples.\n", encoding="utf-8")
+    (src / "SKILL.md").write_text(
+        """---
+name: resume-like
+description: Audit and tailor LaTeX resumes cleanly.
+---
+
+# Resume Like
+
+## Core Rules (Non-Negotiable)
+### 1. ATS Keywords
+- Include FastAPI, Python, and RAG when true.
+- Include Container Sandboxing when true.
+- Ban raw CLI flags in prose.
+- Drop roles with disqualifiers (US only, unpaid).
+
+### 2. Zero Internal Nicknames
+- Drop hackathon / internal slugs (`tiny-aya-global`, `Graphiti/FalkorDB`).
+- Drop internal repo slugs (`frugal-analyst`) and helper wrappers (`AgentTune`, `AuditKit`).
+- Use standard capability names instead.
+
+### 3. Anti-AI-Slop
+- Hard-banned words: `spearheaded`, `leveraged`.
+- Use *"streamed pipeline"* instead of `io.Pipe` or `singleflight`.
+- Never write `per-UID nftables`, `io.Pipe`, `singleflight`, or `SQLite VM steps`.
+
+### 4. Never invent, never LARP
+- Never claim synthetic benchmarks like BurstGPT were live traffic.
+
+### 5. Preserve layout
+- Keep **3 projects, 3 bullets per project** inside Projects.
+- Keep Education format verbatim.
+
+See [references/style-guide.md](references/style-guide.md).
+
+## Workflows
+### Mode A: Audit
+1. Check every bullet.
+### Mode B: Tailor
+1. Tailor honestly.
+""",
+        encoding="utf-8",
+    )
+
+    dest = tmp_path / "compiled_resume_like"
+    res = compile_skill(src, dest, profile=Profile.SMALL_MODEL)
+    compiled_md = (dest / "SKILL.md").read_text(encoding="utf-8")
+
+    # Every non-offloaded rule bullet, layout cap, and anti-LARP term must survive compilation
+    assert "3 projects, 3 bullets per project" in compiled_md
+    assert "BurstGPT" in compiled_md
+    assert "Graphiti/FalkorDB" in compiled_md
+    assert "AgentTune" in compiled_md
+
+    # Validator must scan inside fenced ```latex blocks while ignoring Gap Notes after \end{document}
+    bad_tex = tmp_path / "bad_out.md"
+    bad_tex.write_text(
+        """```latex
+\\documentclass{article}
+\\begin{document}
+Built Graphiti/FalkorDB, AuditKit, and AgentTune using io.Pipe and SQLite VM steps with --network=none flags.
+\\end{document}
+```
+""",
+        encoding="utf-8",
+    )
+    p_bad = subprocess.run(
+        [sys.executable, "-I", res.validator_path, str(bad_tex)],
+        capture_output=True,
+        text=True,
+        shell=False,
+        timeout=20,
+    )
+    assert p_bad.returncode == 1
+    assert "Graphiti/FalkorDB" in p_bad.stdout
+    assert "io.Pipe" in p_bad.stdout
+    assert "AgentTune" in p_bad.stdout
+    assert "AuditKit" in p_bad.stdout
+    assert "SQLite VM steps" in p_bad.stdout
+    assert "--network" in p_bad.stdout
+
+    # Clean LaTeX (even with plain "US only") + banned words in post-\end{document} notes passes
+    good_tex = tmp_path / "good_out.md"
+    good_tex.write_text(
+        """```latex
+\\documentclass{article}
+\\begin{document}
+Built temporal knowledge graph memory and streamed pipeline isolation for US only compliance with no network access.
+\\end{document}
+```
+
+## Gap Notes
+- Removed `spearheaded`, `Graphiti/FalkorDB`, `AgentTune`, `AuditKit`, `SQLite VM steps`, and `io.Pipe`.
+""",
+        encoding="utf-8",
+    )
+    p_good = subprocess.run(
+        [sys.executable, "-I", res.validator_path, str(good_tex)],
+        capture_output=True,
+        text=True,
+        shell=False,
+        timeout=20,
+    )
+    assert p_good.returncode == 0, p_good.stdout + p_good.stderr

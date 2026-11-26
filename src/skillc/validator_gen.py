@@ -23,38 +23,53 @@ SPEC: dict = json.loads(__SPEC_JSON__)
 _H1_RE = re.compile(r"^#\s+")
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+_FENCE_OPEN_RE = re.compile(r"^\s*(?:```|~~~)\s*([A-Za-z0-9_-]*)")
+_DOC_FENCE_LANGS = {"latex", "tex", "markdown", "md", "text", "txt"}
 _JSON_BLOCK_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
 _URL_RE = re.compile(r"https?://\S+")
 _HREF_RE = re.compile(r"\\href\{[^}]*\}")
 _CLI_FLAG_RE = re.compile(r"(?<![A-Za-z0-9-])--[a-z][a-z0-9-]{2,}")
 
 
-def _strip_tex_comments_and_preamble(text: str) -> str:
+def _extract_tex_document_body(text: str) -> str:
+    """Keep only lines inside \\begin{document}...\\end{document}, stripping % comments."""
     if r"\begin{document}" not in text:
         return text
-    lines = text.splitlines()
     out: list[str] = []
     in_body = False
-    for line in lines:
+    for line in text.splitlines():
         if not in_body:
             if r"\begin{document}" in line:
                 in_body = True
             out.append("")
             continue
-        # Strip LaTeX % comments (preserve escaped \%)
-        cleaned = re.split(r"(?<!\\)%", line, maxsplit=1)[0]
-        out.append(cleaned)
+        if r"\end{document}" in line:
+            before_end = line.split(r"\end{document}", 1)[0]
+            out.append(re.split(r"(?<!\\)%", before_end, maxsplit=1)[0])
+            in_body = False
+            continue
+        out.append(re.split(r"(?<!\\)%", line, maxsplit=1)[0])
     return "\n".join(out)
 
 
-def _strip_fences(text: str) -> str:
+def _strip_code_fences(text: str, keep_doc_fences: bool = True) -> str:
+    """Strip fenced code/JSON blocks while keeping primary fenced document deliverables."""
     out: list[str] = []
     in_fence = False
+    skip_fence = False
     for line in text.splitlines():
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
+        m_close_or_open = _FENCE_RE.match(line)
+        if m_close_or_open:
+            if not in_fence:
+                in_fence = True
+                m_lang = _FENCE_OPEN_RE.match(line)
+                lang = m_lang.group(1).lower() if m_lang else ""
+                skip_fence = not (keep_doc_fences and lang in _DOC_FENCE_LANGS)
+            else:
+                in_fence = False
+                skip_fence = False
             continue
-        if not in_fence:
+        if not skip_fence:
             out.append(line)
     return "\n".join(out)
 
@@ -71,11 +86,19 @@ def _check_forbidden_words(
     if not words:
         return failures
     in_fence = False
+    skip_fence = False
     for lineno, line in enumerate(text.splitlines(), start=1):
         if _FENCE_RE.match(line):
-            in_fence = not in_fence
+            if not in_fence:
+                in_fence = True
+                m_lang = _FENCE_OPEN_RE.match(line)
+                lang = m_lang.group(1).lower() if m_lang else ""
+                skip_fence = (not check_code) and (lang not in _DOC_FENCE_LANGS)
+            else:
+                in_fence = False
+                skip_fence = False
             continue
-        if in_fence and not check_code:
+        if in_fence and skip_fence:
             continue
         scan_line = _strip_urls_for_lint(line)
         for word in words:
@@ -93,29 +116,56 @@ def _check_forbidden_words(
     return failures
 
 
-def _check_forbidden_substrings(text: str, substrings: list[str]) -> list[str]:
+def _check_forbidden_substrings(
+    text: str, substrings: list[str], replacements: dict[str, str], check_code: bool
+) -> list[str]:
     failures: list[str] = []
+    if not substrings:
+        return failures
+    in_fence = False
+    skip_fence = False
     for lineno, line in enumerate(text.splitlines(), start=1):
-        lower = line.lower()
+        if _FENCE_RE.match(line):
+            if not in_fence:
+                in_fence = True
+                m_lang = _FENCE_OPEN_RE.match(line)
+                lang = m_lang.group(1).lower() if m_lang else ""
+                skip_fence = (not check_code) and (lang not in _DOC_FENCE_LANGS)
+            else:
+                in_fence = False
+                skip_fence = False
+            continue
+        if in_fence and skip_fence:
+            continue
+        raw_low = line.lower()
+        stripped_low = _strip_urls_for_lint(line).lower()
         for sub in substrings:
-            if sub.lower() in lower:
-                failures.append(
-                    f"FORBIDDEN_SUBSTRING: Line {lineno} contains banned pattern '{sub}' -> FIX: Remove '{sub}' and use approved full URL or contact route."
-                )
+            is_url_or_email = "@" in sub or sub.endswith("/")
+            target = raw_low if is_url_or_email else stripped_low
+            if sub.lower() in target:
+                hint = replacements.get(sub.lower())
+                if hint:
+                    failures.append(
+                        f"FORBIDDEN_SUBSTRING: Line {lineno} contains banned pattern '{sub}' -> FIX: Replace '{sub}' with '{hint}'."
+                    )
+                else:
+                    failures.append(
+                        f"FORBIDDEN_SUBSTRING: Line {lineno} contains banned pattern '{sub}' -> FIX: Remove '{sub}' and use approved full URL or contact route."
+                    )
     return failures
 
 
 def _check_em_dashes(text: str, forbid: bool, max_allowed: int | None) -> list[str]:
     failures: list[str] = []
-    no_fence = _strip_fences(text)
+    no_code = _strip_code_fences(text, keep_doc_fences=True)
     if forbid:
-        for lineno, line in enumerate(text.splitlines(), start=1):
+        for lineno, line in enumerate(no_code.splitlines(), start=1):
             if "—" in line:
                 failures.append(
                     f"FORBIDDEN_EM_DASH: Line {lineno} contains em dash '—' -> FIX: Replace '—' with a period, comma, or colon."
                 )
     elif max_allowed is not None:
-        count = no_fence.count("—") + len(re.findall(r"(?<!-)---(?!-)", no_fence))
+        count = no_code.count("—") + len(re.findall(r"(?<!-)---(?!-)", no_code))
         if count > max_allowed:
             failures.append(
                 f"EM_DASH_LIMIT: Found {count} em dashes (max {max_allowed}) -> FIX: Reduce em dashes to <= {max_allowed}."
@@ -269,12 +319,15 @@ def validate_text(
     override_max_chars: int | None = None,
 ) -> list[str]:
     failures: list[str] = []
-    prose_text = _strip_tex_comments_and_preamble(text)
-    no_fence = _strip_fences(prose_text)
+    body_text = _extract_tex_document_body(text)
+    structure_text = _strip_code_fences(text, keep_doc_fences=True)
+    prose_no_code = _strip_code_fences(body_text, keep_doc_fences=True)
+    check_code = bool(SPEC.get("check_forbidden_in_code", False))
+    replacements = SPEC.get("word_replacements") or {}
 
     if mode == "full":
         if SPEC.get("forbid_h1"):
-            for lineno, line in enumerate(no_fence.splitlines(), start=1):
+            for lineno, line in enumerate(structure_text.splitlines(), start=1):
                 if _H1_RE.match(line):
                     failures.append(
                         f"NO_H1: Line {lineno} contains disallowed H1 header -> FIX: Remove '# ...' H1 header."
@@ -283,14 +336,14 @@ def validate_text(
 
         exact_h2: list[str] = SPEC.get("exact_h2_headers") or []
         if exact_h2:
-            got_h2 = _H2_RE.findall(no_fence)
+            got_h2 = _H2_RE.findall(structure_text)
             if got_h2 != exact_h2:
                 failures.append(
                     f"H2_ORDER: Expected exact H2 headers {exact_h2}, got {got_h2} -> FIX: Use exact H2 headers in exact order."
                 )
         else:
             req_secs: list[str] = SPEC.get("required_sections") or []
-            lower_text = no_fence.lower()
+            lower_text = structure_text.lower()
             for sec_name in req_secs:
                 if sec_name.lower() not in lower_text:
                     failures.append(
@@ -301,7 +354,7 @@ def validate_text(
         if req_cols:
             table_rows = [
                 [c.strip() for c in line.strip().strip("|").split("|")]
-                for line in no_fence.splitlines()
+                for line in structure_text.splitlines()
                 if line.strip().startswith("|") and line.strip().endswith("|")
             ]
             if not any(row == req_cols for row in table_rows):
@@ -313,30 +366,37 @@ def validate_text(
 
     failures.extend(
         _check_forbidden_words(
-            prose_text,
+            body_text,
             SPEC.get("forbidden_words") or [],
-            SPEC.get("word_replacements") or {},
-            bool(SPEC.get("check_forbidden_in_code", False)),
+            replacements,
+            check_code,
         )
     )
-    failures.extend(_check_forbidden_substrings(prose_text, SPEC.get("forbidden_substrings") or []))
+    failures.extend(
+        _check_forbidden_substrings(
+            body_text,
+            SPEC.get("forbidden_substrings") or [],
+            replacements,
+            check_code,
+        )
+    )
     forbid_em = bool(SPEC.get("forbid_em_dash", False)) or (
         mode == "draft" and bool(SPEC.get("draft_forbid_em_dash", False))
     )
     failures.extend(
         _check_em_dashes(
-            prose_text,
+            body_text,
             forbid_em,
             SPEC.get("max_em_dashes"),
         )
     )
     if SPEC.get("forbid_cli_flags"):
-        failures.extend(_check_cli_flags(no_fence))
+        failures.extend(_check_cli_flags(prose_no_code))
 
     if mode == "draft":
         failures.extend(
             _check_draft_limits(
-                no_fence,
+                structure_text,
                 override_max_words or SPEC.get("draft_max_words"),
                 override_max_chars or SPEC.get("draft_max_chars"),
                 SPEC.get("draft_max_sentence_words"),
@@ -344,7 +404,7 @@ def validate_text(
         )
     elif override_max_words or SPEC.get("max_words"):
         lim = override_max_words or SPEC.get("max_words")
-        wc = len(re.findall(r"\S+", no_fence))
+        wc = len(re.findall(r"\S+", structure_text))
         if lim and wc > lim:
             failures.append(
                 f"MAX_WORDS: Output has {wc} words (limit {lim}) -> FIX: Trim output to <= {lim} words."

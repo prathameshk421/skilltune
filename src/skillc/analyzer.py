@@ -177,9 +177,22 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
                             req_secs.append(clean)
         spec.required_sections = _dedup_preserve(req_secs)
 
-    # 4. Forbidden words and STE replacements
+    # 4. Forbidden words, slash/dot identifiers, and STE replacements
     forbidden: list[str] = []
+    substrings: list[str] = []
     replacements: dict[str, str] = {}
+
+    def _add_forbidden_term(raw_tok: str, hint: str | None = None) -> None:
+        cleaned = _clean_forbidden_token(raw_tok)
+        if not cleaned:
+            return
+        if hint:
+            replacements[cleaned.lower()] = hint
+        if "/" in cleaned or "." in cleaned:
+            substrings.append(cleaned)
+        else:
+            forbidden.append(cleaned)
+
     in_fence = False
     for idx, line in enumerate(lines):
         ls = line.strip()
@@ -206,9 +219,7 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
                 if not tokens and "," in tail_clean:
                     tokens = [part.strip() for part in tail_clean.split(",")]
                 for tok in tokens:
-                    cleaned = _clean_forbidden_token(tok)
-                    if cleaned:
-                        forbidden.append(cleaned)
+                    _add_forbidden_term(tok)
 
         # Look for bullet sub-lists directly under "AI tells to remove"
         if re.search(r"ai tells to remove|forbidden words", ls, re.IGNORECASE):
@@ -218,10 +229,9 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
                     break
                 if re.match(r"^[-*]\s+", ns):
                     for g1, g2 in _QUOTED_OR_TICKED_RE.findall(ns):
-                        cleaned = _clean_forbidden_token(g1 or g2)
-                        # Skip multi-word phrasing templates or boilerplate clauses
-                        if cleaned and "not just" not in cleaned.lower():
-                            forbidden.append(cleaned)
+                        tok = g1 or g2
+                        if "not just" not in tok.lower():
+                            _add_forbidden_term(tok)
 
         # "Use X, not Y, Z" AND compiled "`bad` -> `good`" replacements
         for um in _USE_NOT_RE.finditer(line):
@@ -230,8 +240,35 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
             for bad in re.split(r",|\bor\b", avoided_raw):
                 cleaned = _clean_forbidden_token(bad.strip(" `\"'“”"))
                 if cleaned and cleaned.lower() != preferred.lower():
-                    forbidden.append(cleaned)
-                    replacements[cleaned.lower()] = preferred
+                    _add_forbidden_term(cleaned, preferred)
+
+        # "Use *\"plain-English description\"* instead of `io.Pipe` / `singleflight`"
+        for im in re.finditer(
+            r'\bUse\s+(?!only\b)([^`\n]{2,65}?)\s+instead\s+of\s+((?:`[^`]{2,45}`(?:\s*(?:,\s*(?:or|and)\b|,|\bor\b|\band\b|/)\s*)?)+)',
+            line,
+            re.IGNORECASE,
+        ):
+            preferred = re.sub(r'^[*`"\'“”]+|[*`"\'“”]+$', "", im.group(1).strip()).strip()
+            for btok in re.findall(r"`([^`]{2,45})`", im.group(2)):
+                cleaned = _clean_forbidden_token(btok)
+                if cleaned and cleaned.lower() != preferred.lower():
+                    _add_forbidden_term(cleaned, preferred or None)
+
+        # "never write `foo`, `bar`" / "never include `foo`"
+        for nm in re.finditer(
+            r"\bnever\s+(?:write|include|mention)\s+((?:`[^`]{2,45}`(?:\s*(?:,\s*(?:or|and)\b|,|\bor\b|\band\b|/)\s*)?)+)",
+            line,
+            re.IGNORECASE,
+        ):
+            for btok in re.findall(r"`([^`]{2,45})`", nm.group(1)):
+                _add_forbidden_term(btok)
+
+        # "Drop ... (`frugal-analyst`) and ... (`AgentTune`, `AuditKit`)"
+        if re.search(r"\bDrop\b", line, re.IGNORECASE):
+            for pm in re.finditer(r"\(([^)\n]{2,180})\)", line):
+                for btok in re.findall(r"`([^`]{2,45})`", pm.group(1)):
+                    _add_forbidden_term(btok)
+
         if "plain-english replacements:" in line.lower():
             for rm in re.finditer(r"`([^`]+)`\s*->\s*`([^`]+)`", line):
                 replacements[rm.group(1).strip().lower()] = rm.group(2).strip()
@@ -239,8 +276,7 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
     spec.forbidden_words = _dedup_preserve(forbidden)
     spec.word_replacements = replacements
 
-    # 5. Forbidden substrings (short links, customer support/sales email addresses)
-    substrings: list[str] = []
+    # 5. Forbidden substrings (short links, support/sales emails, slash/dot identifiers)
     if re.search(r"never use short links|youtu\.be|bit\.ly", lower_body):
         for dom in ("youtu.be/", "bit.ly/", "tinyurl.com/"):
             if dom.rstrip("/") in lower_body:
@@ -539,17 +575,25 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
                     ver_rules.append(m_item.group(1).strip())
     ver_rules = _dedup_preserve(ver_rules)[:8]
 
-    # Core constraints: hard DO/NEVER rules not belonging strictly to output schema
+    # Core constraints: hard DO/NEVER/exact-count rules not belonging strictly to output schema
     core_constraints: list[str] = []
     for line in body.splitlines():
         ls = line.strip()
         if ls.startswith(("#", "<", "```", "|")):
             continue
-        if re.search(r"\b(?:MUST|NEVER|ALWAYS|FORBIDDEN|NON-NEGOTIABLE|HARD-BANNED)\b", ls):
+        if (
+            re.search(r"\b(?:MUST|NEVER|ALWAYS|FORBIDDEN|NON-NEGOTIABLE|HARD-BANNED)\b", ls)
+            or re.search(
+                r"(?:^|\*\*|\b)(?:Never|Always)\s+(?:cram|larp|invent|write|guess|send|submit|claim|copy|use|omit|preserve|keep)\b",
+                ls,
+                re.IGNORECASE,
+            )
+            or re.search(r"\b\d+\s+projects?,\s+\d+\s+bullets?\b", ls, re.IGNORECASE)
+        ):
             clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
-            if clean and clean not in sec_rules and len(clean) <= 220:
+            if clean and clean not in sec_rules and len(clean) <= 240:
                 core_constraints.append(clean)
-    core_constraints = _dedup_preserve(core_constraints)[:16]
+    core_constraints = _dedup_preserve(core_constraints)[:22]
 
     return SkillIR(
         source_path=source_path,

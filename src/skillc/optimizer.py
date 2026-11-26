@@ -206,24 +206,29 @@ def _rewrite_state_bullets(
     ir: SkillIR,
     section_to_refs: dict[str, list[str]],
     max_bullets: int,
+    offloaded_sections: set[str] | None = None,
 ) -> None:
     """Tighten node bullets, attach offloaded reference pointers, and remove partial checklists."""
-    cleaned: list[str] = []
-    seen: set[str] = set()
-    for b in node.state_bullets:
-        if "preflight_checklist" in b.lower() or "preflight checklist" in b.lower():
-            continue
-        tight = _tighten_bullet(b)
-        key = tight.lower()
-        if tight and key not in seen:
-            seen.add(key)
-            cleaned.append(tight)
+    offloaded = offloaded_sections or set()
+    node_is_offloaded = bool(node.source_section and node.source_section in offloaded)
 
     refs = list(node.ref_pointers)
     if node.source_section:
         for ptr in section_to_refs.get(node.source_section, []):
             if ptr not in refs:
                 refs.append(ptr)
+
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    bullet_char_limit = 230 if node_is_offloaded else 320
+    for b in node.state_bullets:
+        if "preflight_checklist" in b.lower() or "preflight checklist" in b.lower():
+            continue
+        tight = _tighten_bullet(b, max_chars=bullet_char_limit)
+        key = tight.lower()
+        if tight and key not in seen:
+            seen.add(key)
+            cleaned.append(tight)
 
     # Attach existing static reference docs only to real non-terminal/non-decision nodes
     if node.source_section and len(node.source_section) >= 3 and node.kind not in ("terminal", "decision"):
@@ -238,10 +243,14 @@ def _rewrite_state_bullets(
                 if ref_norm not in refs:
                     refs.append(ref_norm)
 
-    if refs and len(cleaned) > min(4, max_bullets):
-        cleaned = cleaned[: min(4, max_bullets)]
+    if node_is_offloaded:
+        eff_max = min(4, max_bullets)
+    elif ir.profile == Profile.COMPACT:
+        eff_max = max_bullets
+    else:
+        eff_max = max(max_bullets, 18)
 
-    node.state_bullets = cleaned[:max_bullets]
+    node.state_bullets = cleaned[:eff_max]
     node.ref_pointers = refs
 
 
@@ -278,14 +287,23 @@ def optimize_ir(
     )
     ir.offloaded_references = offloads
 
+    offloaded_sections = {r.source_section for r in offloads}
+
     ir.fsm = synthesize_fsm(
         ir.sections,
         ir.decision_rules,
         has_verification_gate=True,
+        offloaded_sections=offloaded_sections,
     )
 
     for node in ir.fsm.nodes:
-        _rewrite_state_bullets(node, ir, section_to_refs, max_bullets=max_bullets)
+        _rewrite_state_bullets(
+            node,
+            ir,
+            section_to_refs,
+            max_bullets=max_bullets,
+            offloaded_sections=offloaded_sections,
+        )
 
     # Ensure EVERY offloaded ref and existing static reference is linked in an emitted node
     emitted_nodes = [n for n in ir.fsm.nodes if _is_emitted_node(n)]

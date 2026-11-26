@@ -65,7 +65,51 @@ def _extract_raw_bullets(raw_text: str, limit: int) -> list[str]:
     return bullets
 
 
-def _compact_bullets(sec: Section, limit: int = 7) -> list[str]:
+def _pack_child_bullets(title: str, items: list[str], max_chunk: int = 260) -> list[str]:
+    """Pack subsection bullets into readable grouped bullets without dropping items."""
+    packed: list[str] = []
+    prefix = f"**{title}:** "
+    current = prefix
+    for item in items:
+        sep = "" if current == prefix else " "
+        if current == prefix or len(current) + len(sep) + len(item) <= max_chunk:
+            current = f"{current}{sep}{item}"
+        else:
+            packed.append(current)
+            current = f"{prefix}{item}"
+    if current != prefix:
+        packed.append(current)
+    return packed
+
+
+def _compact_bullets(
+    sec: Section,
+    limit: int = 7,
+    is_offloaded: bool = True,
+    offloaded_sections: set[str] | None = None,
+) -> list[str]:
+    offloaded = offloaded_sections or set()
+    if not is_offloaded:
+        bullets = _extract_raw_bullets(sec.raw_text, limit=limit)
+        for child in sec.children:
+            if len(bullets) >= limit:
+                break
+            if child.title in offloaded:
+                child_items = _extract_raw_bullets(child.raw_text, limit=2)
+                if child_items:
+                    bullets.append(f"**{child.title}:** {' '.join(child_items[:2])}")
+                continue
+            child_items = _extract_raw_bullets(child.raw_text, limit=12)
+            if child_items:
+                bullets.extend(_pack_child_bullets(child.title, child_items))
+            elif child.children:
+                sub_parts: list[str] = []
+                for gc in child.children:
+                    sub_parts.extend(_extract_raw_bullets(gc.raw_text, limit=6))
+                if sub_parts:
+                    bullets.extend(_pack_child_bullets(child.title, sub_parts))
+        return bullets[:limit]
+
     bullets = _extract_raw_bullets(sec.raw_text, limit=limit)
     if sec.children and len(bullets) < limit:
         for child in sec.children:
@@ -91,7 +135,10 @@ def synthesize_fsm(
     sections: list[Section],
     decision_rules: list[DecisionRule],
     has_verification_gate: bool = True,
+    offloaded_sections: set[str] | None = None,
 ) -> FSMGraph:
+    """Synthesize a clean Mermaid workflow FSM tailored to the skill archetype."""
+    offloaded = offloaded_sections or set()
     """Synthesize a clean Mermaid workflow FSM tailored to the skill archetype."""
     nodes: list[FSMNode] = []
     edges: list[FSMEdge] = []
@@ -248,12 +295,18 @@ def synthesize_fsm(
         for idx, m_sec in enumerate(mode_children[:6], start=1):
             mid = f"M{idx}"
             mode_ids.append(mid)
+            m_off = m_sec.title in offloaded
             nodes.append(
                 FSMNode(
                     id=mid,
                     label=sanitize_mermaid_label(m_sec.title, max_len=40),
                     kind="action",
-                    state_bullets=_compact_bullets(m_sec, limit=5),
+                    state_bullets=_compact_bullets(
+                        m_sec,
+                        limit=4 if m_off else 10,
+                        is_offloaded=m_off,
+                        offloaded_sections=offloaded,
+                    ),
                     source_section=m_sec.title,
                 )
             )
@@ -264,7 +317,15 @@ def synthesize_fsm(
         apply_bullets: list[str] = []
         for sec in effective_sections:
             if not _is_mode_section(sec) and sec.role in ("workflow", "vetting", "security"):
-                apply_bullets.extend(_compact_bullets(sec, limit=7))
+                sec_off = sec.title in offloaded
+                apply_bullets.extend(
+                    _compact_bullets(
+                        sec,
+                        limit=4 if sec_off else 18,
+                        is_offloaded=sec_off,
+                        offloaded_sections=offloaded,
+                    )
+                )
         if not apply_bullets:
             apply_bullets = ["Apply all rules in <constraints> and verify via <verification_gate>."]
 
@@ -273,7 +334,7 @@ def synthesize_fsm(
                 id="APPLY_RULES",
                 label="Enforce Constraints & Edit",
                 kind="action",
-                state_bullets=apply_bullets[:8],
+                state_bullets=apply_bullets[:18],
                 source_section="constraints",
             )
         )
@@ -372,12 +433,18 @@ def synthesize_fsm(
 
     for idx, sec in enumerate(selected_phases, start=1):
         sid = f"S{idx}"
+        sec_off = sec.title in offloaded
         nodes.append(
             FSMNode(
                 id=sid,
                 label=sanitize_mermaid_label(sec.title, max_len=38),
                 kind="action",
-                state_bullets=_compact_bullets(sec, limit=7),
+                state_bullets=_compact_bullets(
+                    sec,
+                    limit=4 if sec_off else 14,
+                    is_offloaded=sec_off,
+                    offloaded_sections=offloaded,
+                ),
                 source_section=sec.title,
             )
         )
