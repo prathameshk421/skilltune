@@ -66,11 +66,23 @@ def compute_content_coverage(orig_text: str, compiled_corpus: str) -> tuple[floa
     checked = 0
     uncovered: list[str] = []
     in_fence = False
+    in_skip_xml: str | None = None
 
     for raw_line in orig_body.splitlines():
         ls = raw_line.strip()
         if not ls:
             continue
+        if in_skip_xml is not None:
+            if f"</{in_skip_xml}>" in ls:
+                in_skip_xml = None
+            continue
+        if not in_fence:
+            m_skip = re.match(r"^<(workflow_fsm|security_boundary)(?:\s+[^>]*)?>", ls)
+            if m_skip:
+                tag = m_skip.group(1)
+                if f"</{tag}>" not in ls:
+                    in_skip_xml = tag
+                continue
         if ls.startswith("```") or ls.startswith("~~~"):
             in_fence = not in_fence
             continue

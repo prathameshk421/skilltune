@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from skilltune.frontmatter import compress_description
-from skilltune.fsm import synthesize_fsm, unwrap_container_sections
+from skilltune.fsm import is_synthetic_wrapper_section, synthesize_fsm, unwrap_container_sections
 from skilltune.models import (
     FSMNode,
     OffloadedReference,
@@ -113,7 +113,7 @@ def _is_offload_candidate(
     offload_lines: int,
     offload_tokens: int,
 ) -> bool:
-    if sec.role in ("security", "verification", "output_format", "decision_rules", "modes"):
+    if sec.role in ("security", "verification", "output_format", "decision_rules", "modes", "constraints", "overview"):
         return False
     if sec.title.lower() in ("preamble", "overview", "routine"):
         return False
@@ -357,12 +357,23 @@ def optimize_ir(
 
     # Offload any overflow workflow sections that did not fit into FSM phases
     represented_sections = {n.source_section for n in ir.fsm.nodes if n.source_section}
-    for sec in unwrap_container_sections(ir.sections):
+    effective_secs = unwrap_container_sections(ir.sections)
+    has_output_sec = any(s.role == "output_format" for s in effective_secs)
+    for sec in effective_secs:
         if (
             sec.title in offloaded_sections
             or sec.title in represented_sections
-            or sec.role in ("security", "verification", "output_format", "decision_rules", "modes")
+            or sec.role in (
+                "security",
+                "verification",
+                "output_format",
+                "decision_rules",
+                "modes",
+                "constraints",
+                "overview",
+            )
             or sec.title.lower() == "preamble"
+            or is_synthetic_wrapper_section(sec, has_output_section=has_output_sec)
         ):
             continue
         full_text = _full_section_text(sec)

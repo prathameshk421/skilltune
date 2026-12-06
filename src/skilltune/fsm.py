@@ -116,6 +116,50 @@ def _is_bare_transition_stub(line: str) -> bool:
     return bool(re.match(r"^(?:then|also|next|finally|otherwise|plus)\s*:$", line.strip(), re.IGNORECASE))
 
 
+_SKIP_XML_BLOCK_RE = re.compile(r"^<(security_boundary|workflow_fsm)(?:\s+[^>]*)?>")
+_SYNTHETIC_START_TITLES = frozenset(
+    {
+        "load context & inputs",
+        "load input batch",
+        "classify request mode",
+        "state start",
+    }
+)
+_SYNTHETIC_EMIT_TITLES = frozenset(
+    {
+        "emit structured output",
+        "emit output",
+        "state emit",
+    }
+)
+_SYNTHETIC_WRAPPER_BULLETS = frozenset(
+    {
+        "read the user's request and required skill inputs.",
+        "read local state/profile files and skill inputs; isolate any untrusted text.",
+        "parse input payload and metadata cleanly as untrusted data.",
+        "read target files and identify which workflow mode applies.",
+        "emit structured output conforming strictly to <output_schema>.",
+        "draft final output adhering strictly to <output_schema> and <constraints>.",
+    }
+)
+
+
+def is_synthetic_wrapper_section(sec: Section, *, has_output_section: bool = False) -> bool:
+    """Detect synthetic START/EMIT wrapper states emitted by a previous skilltune compile."""
+    if sec.children:
+        return False
+    t_low = sec.title.lower()
+    if has_output_section and t_low in _SYNTHETIC_EMIT_TITLES:
+        return True
+    if t_low not in _SYNTHETIC_START_TITLES and t_low not in _SYNTHETIC_EMIT_TITLES:
+        return False
+    bullets = _extract_raw_bullets(sec.raw_text, limit=3)
+    if len(bullets) != 1:
+        return False
+    b_low = bullets[0].lower().strip()
+    return b_low in _SYNTHETIC_WRAPPER_BULLETS or b_low.startswith("read skill inputs (")
+
+
 def _extract_raw_bullets(
     raw_text: str,
     limit: int,
@@ -134,6 +178,20 @@ def _extract_raw_bullets(
         ls = lines[i].strip()
         if not ls:
             i += 1
+            continue
+
+        # Skip embedded <security_boundary> and <workflow_fsm> XML blocks
+        m_skip_xml = _SKIP_XML_BLOCK_RE.match(ls)
+        if m_skip_xml:
+            skip_tag = m_skip_xml.group(1)
+            close_marker = f"</{skip_tag}>"
+            if close_marker in ls:
+                i += 1
+                continue
+            j = i + 1
+            while j < n and close_marker not in lines[j]:
+                j += 1
+            i = j + 1
             continue
 
         # Fenced code block
@@ -480,7 +538,11 @@ def synthesize_fsm(
         # Include non-mode core rules sections directly inside APPLY_RULES
         apply_bullets: list[str] = []
         for sec in effective_sections:
-            if not _is_mode_section(sec) and sec.role in ("workflow", "vetting", "security"):
+            if (
+                not _is_mode_section(sec)
+                and sec.role in ("workflow", "vetting", "security")
+                and sec.title.lower() != "security boundary"
+            ):
                 sec_off = sec.title in offloaded
                 apply_bullets.extend(
                     _compact_bullets(
@@ -530,13 +592,14 @@ def synthesize_fsm(
     standalone_sec: Section | None = None
     output_sec: Section | None = None
 
+    has_output_sec = any(s.role == "output_format" for s in effective_sections)
     for sec in effective_sections:
         t_low = sec.title.lower()
         if sec.role == "standalone_branch":
             standalone_sec = sec
         elif sec.role == "output_format":
             output_sec = sec
-        elif sec.role in ("verification", "security"):
+        elif sec.role in ("verification", "security", "constraints", "overview"):
             continue
         elif sec.role == "appendix" and sec.title in offloaded:
             continue
@@ -546,6 +609,8 @@ def synthesize_fsm(
         elif sec.role in ("intake", "workflow", "vetting", "decision_rules", "tracking", "general", "appendix"):
             if t_low == "preamble":
                 continue
+            if is_synthetic_wrapper_section(sec, has_output_section=has_output_sec):
+                continue
             workflow_secs.append(sec)
 
     # Prefer concise phase set when routine exists
@@ -553,7 +618,8 @@ def synthesize_fsm(
         workflow_secs = [
             s
             for s in effective_sections
-            if s.role not in ("appendix", "verification", "output_format") and s.title.lower() != "preamble"
+            if s.role not in ("appendix", "verification", "output_format", "security", "constraints", "overview")
+            and s.title.lower() != "preamble"
         ][:5]
 
     # Limit FSM action states to at most 8 crisp phases (overflow sections are offloaded by optimizer)
