@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 import shutil
@@ -881,13 +882,28 @@ def run_validator_safely(
     timeout: int = 30,
 ) -> tuple[int, str, str]:
     """Execute the bundled validator script with ``python3 -I`` and ``shell=False``."""
-    script = find_validator_script(skill_dir)
-    if script is None:
-        raise FileNotFoundError(
-            f"No validator script found in '{skill_dir / 'scripts'}'"
-        )
+    if not skill_dir.is_dir():
+        raise FileNotFoundError(f"Skill directory does not exist: {skill_dir}")
+    skill_md = skill_dir / "SKILL.md"
+    if not skill_md.is_file():
+        raise FileNotFoundError(f"Directory '{skill_dir}' does not contain SKILL.md")
+    ensure_within_root(skill_md, skill_dir)
     if not output_file.is_file():
         raise FileNotFoundError(f"Output file to validate does not exist: {output_file}")
+
+    script = find_validator_script(skill_dir)
+    if script is None:
+        if extra_args and "--json" in extra_args:
+            payload = json.dumps(
+                {"passed": True, "skipped": True, "failure_count": 0, "failures": []},
+                indent=2,
+            )
+            return 0, payload + "\n", ""
+        return (
+            0,
+            "VALIDATION SKIPPED (no deterministic validator configured for this skill).\n",
+            "",
+        )
 
     cmd = [sys.executable, "-I", str(script), str(output_file), *(extra_args or [])]
     proc = subprocess.run(

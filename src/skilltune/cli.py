@@ -23,7 +23,7 @@ from skilltune.linter import lint_skill
 from skilltune.models import CompileResult, OutputFormat, Profile, Severity
 from skilltune.optimizer import optimize_ir
 from skilltune.scaffold import init_skill, install_agent_skill
-from skilltune.security import audit_skill, run_validator_safely
+from skilltune.security import audit_skill
 from skilltune.wizard import run_wizard
 
 _KNOWN_COMMANDS = frozenset(
@@ -409,25 +409,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
-    if args.as_json:
-        extra = ["--mode", args.mode, "--json"]
-        if args.max_words is not None:
-            extra.extend(["--max-words", str(args.max_words)])
-        if args.max_chars is not None:
-            extra.extend(["--max-chars", str(args.max_chars)])
-        rc, out, err = run_validator_safely(args.skill_dir, args.output_file, extra_args=extra)
-        if out.strip():
-            print(out.strip())
-        if err.strip():
-            print(err.strip(), file=sys.stderr)
-        return rc
-
     rc, out, err = validate_output(
         args.skill_dir,
         args.output_file,
         mode=args.mode,
         max_words=args.max_words,
         max_chars=args.max_chars,
+        as_json=args.as_json,
     )
     if out.strip():
         print(out.strip())
@@ -683,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except (FileNotFoundError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         if getattr(args, "as_json", False):
-            _print_json({"error": str(exc)})
+            _print_json({"passed": False, "error": str(exc)})
         else:
             print(f"[ERROR] {exc}", file=sys.stderr)
         return 2

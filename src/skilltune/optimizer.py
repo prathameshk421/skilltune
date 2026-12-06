@@ -329,8 +329,9 @@ def optimize_ir(
 
     offloaded_sections = {r.source_section for r in offloads}
 
+    has_generated_validator = ir.constraints.has_active_checks()
     has_gate = (
-        ir.constraints.has_active_checks()
+        has_generated_validator
         or bool(ir.constraints.existing_validators)
         or bool(ir.verification_rules)
     )
@@ -341,6 +342,7 @@ def optimize_ir(
         ir.sections,
         ir.decision_rules,
         has_verification_gate=has_gate,
+        has_generated_validator=has_generated_validator,
         offloaded_sections=offloaded_sections,
         has_local_state=has_local_state,
         untrusted_surfaces=ir.untrusted_surfaces,

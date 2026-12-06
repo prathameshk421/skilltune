@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from skilltune.security import _RUNTIME_DIRS, ensure_within_root
+from skilltune.security import _RUNTIME_DIRS, ensure_within_root, safe_read_text
 
 _WORKSPACE_SKILL_CONTAINERS = (
     Path(".claude/skills"),
@@ -119,17 +119,32 @@ def default_output_path(source: Path) -> Path:
     return resolved.parent / f"{resolved.name}.compiled"
 
 
+def _has_compiled_skill_markers(skill_md: Path, root: Path) -> bool:
+    try:
+        text = safe_read_text(skill_md, root=root)
+    except (OSError, ValueError):
+        return False
+    has_xml_compiled = "<security_boundary>" in text and (
+        "<workflow_fsm>" in text or "<workflow>" in text
+    )
+    has_md_compiled = "## Security Boundary" in text and "## Workflow" in text
+    return has_xml_compiled or has_md_compiled
+
+
 def _is_single_compiled_pkg(candidate: Path) -> bool:
     if not candidate.is_dir() or candidate.is_symlink():
         return False
-    if not (candidate / "SKILL.md").is_file():
+    skill_md = candidate / "SKILL.md"
+    if not skill_md.is_file():
         return False
     scripts_dir = candidate / "scripts"
-    return (
+    if (
         (scripts_dir / "validate.py").is_file()
         or (scripts_dir / "skilltune_validate.py").is_file()
         or (scripts_dir / "skillc_validate.py").is_file()
-    )
+    ):
+        return True
+    return _has_compiled_skill_markers(skill_md, candidate)
 
 
 def is_prior_skilltune_output(dest: Path) -> bool:
@@ -138,7 +153,7 @@ def is_prior_skilltune_output(dest: Path) -> bool:
         return False
     if _is_single_compiled_pkg(dest):
         return True
-    entries = list(dest.iterdir())
+    entries = [entry for entry in dest.iterdir() if entry.name.lower() != ".ds_store"]
     if not entries:
         return False
     return all(_is_single_compiled_pkg(entry) for entry in entries)
