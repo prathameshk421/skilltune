@@ -71,6 +71,38 @@ _INLINE_USE_REPLACEMENT_RE = re.compile(
     r"""\.\s*Use\s+(?:`([^`\n]{1,30})`|["“]([^"”\n]{1,30})["”])""",
     re.IGNORECASE,
 )
+_FENCE_LINE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
+_NEGATED_DROP_RE = re.compile(r"\b(?:never|do\s+not|don't)\s+drop\b", re.IGNORECASE)
+_DROP_PHRASING_RE = re.compile(
+    r"\bdrop\s+(?:the\s+)?(?:[^.\n]{0,40}\b)?"
+    r"(?:internal|hackathon|project|old|repo|slugs?|codenames?|nicknames?|terms?|words?|phrases?|jargon|mentions?|names?|prefixes?|labels?|aliases?|wrappers?)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_fenced_code_blocks(text: str) -> str:
+    """Return text with fenced code blocks removed (preserving line structure)."""
+    out: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line in text.splitlines():
+        fm = _FENCE_LINE_RE.match(line)
+        if fm:
+            marker = fm.group(2)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
+            if marker[0] == fence_char and len(marker) >= fence_len and not fm.group(3).strip():
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+                continue
+        if not in_fence:
+            out.append(line)
+    return "\n".join(out)
 
 
 def _classify_section(sec: Section) -> str:
@@ -108,22 +140,18 @@ def _classify_section(sec: Section) -> str:
 
 def _flatten_sections(sections: list[Section]) -> list[Section]:
     out: list[Section] = []
+
+    def _walk(sec: Section, parent_role: str) -> None:
+        if sec.role == "general":
+            sec.role = _classify_section(sec)
+        if sec.role == "general" and parent_role != "general":
+            sec.role = parent_role
+        out.append(sec)
+        for child in sec.children:
+            _walk(child, sec.role)
+
     for s in sections:
-        if s.role == "general":
-            s.role = _classify_section(s)
-        out.append(s)
-        for child in s.children:
-            if child.role == "general":
-                child.role = _classify_section(child)
-            if child.role == "general" and s.role != "general":
-                child.role = s.role
-            out.append(child)
-            for grand in child.children:
-                if grand.role == "general":
-                    grand.role = _classify_section(grand)
-                if grand.role == "general":
-                    grand.role = child.role
-                out.append(grand)
+        _walk(s, "general")
     return out
 
 
@@ -198,19 +226,20 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
     """Extract deterministic output, style, and schema invariants from skill text."""
     spec = ConstraintSpec()
     lines = body.splitlines()
-    lower_body = body.lower()
+    prose_body = _strip_fenced_code_blocks(body)
+    prose_lower = prose_body.lower()
 
     # 1. H1 prohibition
     if re.search(
         r"\b(?:no|never|without|forbid\w*|do\s+not\s+output\s+any)\s+(?:extra\s+)?h1\b|only\s+\d+\s+h2\s+headers",
-        lower_body,
+        prose_lower,
     ):
         spec.forbid_h1 = True
 
     # 2. Exact H2 headers in order
     h2_block_m = re.search(
         r"(?:exact(?:ly)?|output\s+exact(?:ly)?(?:\s+these)?)\s+(\d+)\s+(?:markdown\s+)?h2\s+(?:sections?|headers?)\s*(?:in\s+(?:this\s+exact\s+)?order)?[^:\n]*:\s*\n((?:\s*(?:\d+\.|[-*])\s+[^\n]+\n?)+)",
-        body,
+        prose_body,
         re.IGNORECASE,
     )
     if h2_block_m:
@@ -227,7 +256,9 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
     # 3. Required output sections when not strict H2-only
     if not spec.exact_h2_headers:
         req_secs: list[str] = []
-        m_req_line = re.search(r"Required\s+output\s+sections\s*:\s*([^\n]+)", body, re.IGNORECASE)
+        m_req_line = re.search(
+            r"Required\s+output\s+sections\s*:\s*([^\n]+)", prose_body, re.IGNORECASE
+        )
         if m_req_line:
             req_secs.extend(re.findall(r"\*\*([^*]+?)\*\*", m_req_line.group(1)))
         else:
@@ -262,10 +293,21 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
             forbidden.append(cleaned)
 
     in_fence = False
+    fence_char = ""
+    fence_len = 0
     for idx, line in enumerate(lines):
         ls = line.strip()
-        if ls.startswith("```") or ls.startswith("~~~"):
-            in_fence = not in_fence
+        fm = _FENCE_LINE_RE.match(line)
+        if fm:
+            marker = fm.group(2)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and not fm.group(3).strip():
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
             continue
         if in_fence:
             continue
@@ -369,7 +411,7 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
                 _add_forbidden_term(btok, rep_hint if len(extracted) == 1 else None)
 
         # "Drop ... (`frugal-analyst`) and ... (`AgentTune`, `AuditKit`)"
-        if re.search(r"\bDrop\b", line, re.IGNORECASE):
+        if not _NEGATED_DROP_RE.search(line) and _DROP_PHRASING_RE.search(line):
             for pm in re.finditer(r"\(([^)\n]{2,180})\)", line):
                 for btok in re.findall(r"`([^`]{2,45})`", pm.group(1)):
                     _add_forbidden_term(btok)
@@ -382,42 +424,57 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
     spec.word_replacements = replacements
 
     # 5. Forbidden substrings (short links, support/sales emails, slash/dot identifiers)
-    if re.search(r"never use short links|youtu\.be|bit\.ly", lower_body):
+    for m_sub in re.finditer(
+        r"never\s+output\s+banned\s+links/addresses\s+containing\s*:\s*([^\n]+)",
+        prose_body,
+        re.IGNORECASE,
+    ):
+        for btok in re.findall(r"`([^`\n]{1,80})`", m_sub.group(1)):
+            tok = btok.strip()
+            if tok:
+                substrings.append(tok)
+    if re.search(r"never use short links|youtu\.be|bit\.ly", prose_lower):
         for dom in ("youtu.be/", "bit.ly/", "tinyurl.com/"):
-            if dom.rstrip("/") in lower_body:
+            if dom.rstrip("/") in prose_lower:
                 substrings.append(dom)
-    if re.search(r"support@\s+and\s+sales@.*never\s+send|`support@`.*`sales@`", lower_body):
+    if re.search(r"support@\s+and\s+sales@.*never\s+send|`support@`.*`sales@`", prose_lower):
         substrings.extend(["support@", "sales@"])
     spec.forbidden_substrings = _dedup_preserve(substrings)
 
-    # 6. Em-dash and raw CLI flag rules (check bounded/spam limit before blanket ban)
-    m_em_max = re.search(r"em\s*-?\s*dashes?[^.\n]{0,45}(?:max\s+|<=?\s*)(\d+)", lower_body)
+    # 6. Em-dash and raw CLI flag rules (check bounded/spam limit and draft-scoped ban before blanket ban)
+    m_em_max = re.search(r"em\s*-?\s*dashes?[^.\n]{0,45}(?:max\s+|<=?\s*)(\d+)", prose_lower)
     if m_em_max:
         spec.max_em_dashes = int(m_em_max.group(1))
-    elif "no em-dash spam" in lower_body:
+    elif "no em-dash spam" in prose_lower:
         spec.max_em_dashes = 2
     elif re.search(
+        r"(?:ban\s+em\s*-?\s*dash(?:es)?\s+in\s+drafts|"
+        r"(?:no|never\s+use)\s+em\s*-?\s*dash(?:es)?\s*(?:\(`?—`?\)\s*)?(?:inside|in)\s+(?:outreach\s+)?drafts)",
+        prose_lower,
+    ):
+        spec.draft_forbid_em_dash = True
+    elif re.search(
         r"(?:no|never\s+use)\s+em\s*-?\s*dash(?:es)?\b|em\s*-?\s*dashes?\s*\(`?—`?\)\s*anywhere",
-        lower_body,
+        prose_lower,
     ):
         spec.forbid_em_dash = True
 
-    if re.search(r"ban\s+em\s+dashes\s+in\s+drafts", lower_body):
+    if re.search(r"ban\s+em\s*-?\s*dash(?:es)?\s+in\s+drafts", prose_lower):
         spec.draft_forbid_em_dash = True
         spec.forbid_em_dash = False
 
-    if re.search(r"(?:ban|no|never\s+include)\s+raw\s+cli\s+flags", lower_body):
+    if re.search(r"(?:ban|no|never\s+include)\s+raw\s+cli\s+flags", prose_lower):
         spec.forbid_cli_flags = True
 
     # 7. Output table columns
-    for m_tbl in re.finditer(r"`(\|[^`\n]+\|)`", body):
+    for m_tbl in re.finditer(r"`(\|[^`\n]+\|)`", prose_body):
         cols = [c.strip() for c in m_tbl.group(1).strip("|").split("|") if c.strip()]
         if len(cols) >= 3:
             spec.required_table_columns = cols
             break
 
     # 8. JSON block + top-level keys + nested item keys + sorted fields
-    if re.search(r"single\s+(?:fenced\s+)?`?json`?\s+block|machine\s+(?:dispatch|summary)", lower_body):
+    if re.search(r"single\s+(?:fenced\s+)?`?json`?\s+block|machine\s+(?:dispatch|summary)", prose_lower):
         spec.require_single_json_block = True
 
     top_keys: list[str] = []
@@ -426,7 +483,7 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
     # Style A: bullet list under "with exact keys:" or "with keys:"
     m_keys_bullets = re.search(
         r"with\s+(?:exact\s+)?keys\s*:\s*\n((?:\s*[-*]\s+`[A-Za-z0-9_]+`[^\n]*\n?)+)",
-        body,
+        prose_body,
         re.IGNORECASE,
     )
     if m_keys_bullets:
@@ -447,7 +504,7 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
     if not top_keys:
         m_keys_inline = re.search(
             r"(?:with\s+(?:exact\s+)?(?:top-level\s+)?keys|exact\s+(?:top-level\s+)?keys)\s*:\s*\n?\s*([^\n]+)",
-            body,
+            prose_body,
             re.IGNORECASE,
         )
         if m_keys_inline:
@@ -470,7 +527,7 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
     # Also parse compiled "Each `parent` item object MUST have exact keys: `k1`, `k2`"
     for nm in re.finditer(
         r"Each\s+`([A-Za-z0-9_]+)`\s+item\s+object\s+MUST\s+have\s+exact\s+keys\s*:\s*([^\n]+)",
-        body,
+        prose_body,
         re.IGNORECASE,
     ):
         parent_k = nm.group(1)
@@ -483,19 +540,23 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
 
     sorted_fields: list[str] = []
     for k in top_keys:
-        if re.search(rf"sorted[^.\n]*`{re.escape(k)}`|`{re.escape(k)}`[^.\n]*sorted", body, re.IGNORECASE):
+        if re.search(rf"sorted[^.\n]*`{re.escape(k)}`|`{re.escape(k)}`[^.\n]*sorted", prose_body, re.IGNORECASE):
             sorted_fields.append(k)
     for parent_k, child_keys in nested_keys.items():
         for ck in child_keys:
-            if re.search(rf"sort(?:ed)?[^.\n]*`{re.escape(ck)}`[^.\n]*(?:A→Z|A->Z|alphabet)", body, re.IGNORECASE):
+            if re.search(
+                rf"sort(?:ed)?[^.\n]*`{re.escape(ck)}`[^.\n]*(?:A→Z|A->Z|alphabet)",
+                prose_body,
+                re.IGNORECASE,
+            ):
                 sorted_fields.append(f"{parent_k}[].{ck}")
-    m_sorted_line = re.search(r"Keep\s+sorted\s+ascending\s*:\s*([^\n]+)", body, re.IGNORECASE)
+    m_sorted_line = re.search(r"Keep\s+sorted\s+ascending\s*:\s*([^\n]+)", prose_body, re.IGNORECASE)
     if m_sorted_line:
         sorted_fields.extend(re.findall(r"`([^`]+)`", m_sorted_line.group(1)))
     spec.json_sorted_list_fields = _dedup_preserve(sorted_fields)
 
     # 9. Draft / output numeric limits (strip bold/backticks before matching labels)
-    clean_lower = re.sub(r"[*`]+", "", lower_body)
+    clean_lower = re.sub(r"[*`]+", "", prose_lower)
     m_email_words = re.search(
         r"(?:email|outreach\s+email\s+limit)\s*:\s*(?:under|max|at most)\s+(\d+)\s+words",
         clean_lower,
@@ -504,7 +565,8 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
         spec.draft_max_words = int(m_email_words.group(1))
 
     m_note_chars = re.search(
-        r"(\d+)\s+characters?\s*(?:max\b)?|max\s+(\d+)\s+characters?",
+        r"\b(\d+)\s+characters?\s+(?:max(?:imum)?|limit)\b"
+        r"|(?:\b(?:max(?:imum)?|at\s+most|under|limit(?:\s+of)?\s*:?)\s+|<=)\s*(\d+)\s+characters?\b",
         clean_lower,
     )
     if m_note_chars:
