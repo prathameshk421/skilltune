@@ -122,19 +122,26 @@ def extract_xml_blocks(body: str, start_line: int = 1) -> tuple[list[XmlBlock], 
     for idx, line in enumerate(lines):
         lineno = start_line + idx
         fence_m = _FENCE_OPEN_RE.match(line)
-        if fence_m and open_tag is None:
+        if fence_m:
             marker = fence_m.group(2)
             if not in_fence:
                 in_fence = True
                 fence_char = marker[0]
                 fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len and not fence_m.group(3).strip():
+                if open_tag is not None:
+                    buf.append(line)
+                continue
+            if marker[0] == fence_char and len(marker) >= fence_len and not fence_m.group(3).strip():
                 in_fence = False
                 fence_char = ""
                 fence_len = 0
-            continue
+                if open_tag is not None:
+                    buf.append(line)
+                continue
 
         if in_fence:
+            if open_tag is not None:
+                buf.append(line)
             continue
 
         if open_tag is None:
@@ -200,9 +207,20 @@ def find_security_boundary_ranges(
     lines = text.splitlines()
     sec_start: int | None = None
     in_fence = False
+    fence_char = ""
+    fence_len = 0
     for idx, line in enumerate(lines):
-        if _FENCE_OPEN_RE.match(line):
-            in_fence = not in_fence
+        fence_m = _FENCE_OPEN_RE.match(line)
+        if fence_m:
+            marker = fence_m.group(2)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and not fence_m.group(3).strip():
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
             continue
         if in_fence:
             continue
@@ -291,11 +309,37 @@ def parse_blocks(text: str, start_line: int = 1) -> list[MarkdownBlock]:
             attrs = _parse_attrs(open_m.group(2))
             buf: list[str] = []
             j = i + 1
+            xml_in_fence = False
+            xml_fence_char = ""
+            xml_fence_len = 0
             while j < n:
-                close_m = _XML_CLOSE_RE.match(lines[j])
-                if close_m and close_m.group(1) == tag:
-                    break
-                buf.append(lines[j])
+                cur_line = lines[j]
+                fm = _FENCE_OPEN_RE.match(cur_line)
+                if fm:
+                    marker = fm.group(2)
+                    if not xml_in_fence:
+                        xml_in_fence = True
+                        xml_fence_char = marker[0]
+                        xml_fence_len = len(marker)
+                        buf.append(cur_line)
+                        j += 1
+                        continue
+                    if (
+                        marker[0] == xml_fence_char
+                        and len(marker) >= xml_fence_len
+                        and not fm.group(3).strip()
+                    ):
+                        xml_in_fence = False
+                        xml_fence_char = ""
+                        xml_fence_len = 0
+                        buf.append(cur_line)
+                        j += 1
+                        continue
+                if not xml_in_fence:
+                    close_m = _XML_CLOSE_RE.match(cur_line)
+                    if close_m and close_m.group(1) == tag:
+                        break
+                buf.append(cur_line)
                 j += 1
             end_line = start_line + min(j, n - 1)
             blocks.append(
@@ -343,11 +387,36 @@ def parse_blocks(text: str, start_line: int = 1) -> list[MarkdownBlock]:
             items: list[str] = []
             raw_list: list[str] = []
             j = i
+            list_in_fence = False
+            list_fence_char = ""
+            list_fence_len = 0
             while j < n:
                 cur = lines[j]
+                if list_in_fence:
+                    raw_list.append(cur)
+                    if cur.strip() and items:
+                        items[-1] = f"{items[-1]} {cur.strip()}"
+                    fm = _FENCE_OPEN_RE.match(cur)
+                    if (
+                        fm
+                        and fm.group(2)[0] == list_fence_char
+                        and len(fm.group(2)) >= list_fence_len
+                        and not fm.group(3).strip()
+                    ):
+                        list_in_fence = False
+                        list_fence_char = ""
+                        list_fence_len = 0
+                    j += 1
+                    continue
                 if not cur.strip():
-                    # Look ahead for continued list items of same list
-                    if j + 1 < n and _LIST_ITEM_RE.match(lines[j + 1]):
+                    # Look ahead for continued list items or indented code fences in same list
+                    if j + 1 < n and (
+                        _LIST_ITEM_RE.match(lines[j + 1])
+                        or (
+                            (lines[j + 1].startswith("  ") or lines[j + 1].startswith("\t"))
+                            and _FENCE_OPEN_RE.match(lines[j + 1])
+                        )
+                    ):
                         raw_list.append(cur)
                         j += 1
                         continue
@@ -358,8 +427,13 @@ def parse_blocks(text: str, start_line: int = 1) -> list[MarkdownBlock]:
                     raw_list.append(cur)
                     j += 1
                     continue
-                # Indented continuation line inside a list item
+                # Indented continuation line inside a list item (including indented code fences)
                 if (cur.startswith("  ") or cur.startswith("\t")) and items:
+                    fm = _FENCE_OPEN_RE.match(cur)
+                    if fm:
+                        list_in_fence = True
+                        list_fence_char = fm.group(2)[0]
+                        list_fence_len = len(fm.group(2))
                     items[-1] = f"{items[-1]} {cur.strip()}"
                     raw_list.append(cur)
                     j += 1
@@ -591,17 +665,18 @@ def parse_markdown(body: str, start_line: int = 1) -> list[Section]:
 
     for idx, line in enumerate(lines):
         fence_m = _FENCE_OPEN_RE.match(line)
-        if fence_m and in_xml_tag is None:
+        if fence_m:
             marker = fence_m.group(2)
             if not in_fence:
                 in_fence = True
                 fence_char = marker[0]
                 fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len and not fence_m.group(3).strip():
+                continue
+            if marker[0] == fence_char and len(marker) >= fence_len and not fence_m.group(3).strip():
                 in_fence = False
                 fence_char = ""
                 fence_len = 0
-            continue
+                continue
 
         if in_fence:
             continue

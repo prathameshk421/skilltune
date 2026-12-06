@@ -251,9 +251,9 @@ def _output_schema_lines(ir: SkillIR) -> list[str]:
     if c.require_single_json_block or c.json_required_keys:
         if c.json_required_keys:
             keys_inline = ", ".join(f"`{k}`" for k in c.json_required_keys)
-            lines.append(f"- Emit a single fenced ```json block with exact top-level keys: {keys_inline}")
+            lines.append(f"- Emit a single fenced `json` block with exact top-level keys: {keys_inline}")
         else:
-            lines.append("- Emit a single fenced ```json block.")
+            lines.append("- Emit a single fenced `json` block.")
         if c.json_nested_keys:
             for parent, nested in c.json_nested_keys.items():
                 nfmt = ", ".join(f"`{k}`" for k in nested)

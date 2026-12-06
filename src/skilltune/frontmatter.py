@@ -30,12 +30,28 @@ def _slugify(name: str) -> str:
     return cleaned or "skill"
 
 
+_DOUBLE_QUOTE_ESCAPE_MAP = {
+    '"': '"',
+    "\\": "\\",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+_DOUBLE_QUOTE_ESCAPE_RE = re.compile(r'\\(["\\nrt])')
+_ABBREV_RE = re.compile(
+    r"(?:^|[\s(\[\"'`])(?:e\.g|i\.e|vs|etc|cf|al|dr|no|mr|mrs|ms|prof|sr|jr|st|fig|eq|vol)\.$",
+    re.IGNORECASE,
+)
+
+
 def _unquote(value: str) -> str:
     v = value.strip()
     if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
         inner = v[1:-1]
         if v[0] == '"':
-            inner = inner.replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
+            inner = _DOUBLE_QUOTE_ESCAPE_RE.sub(
+                lambda m: _DOUBLE_QUOTE_ESCAPE_MAP[m.group(1)], inner
+            )
         else:
             inner = inner.replace("''", "'")
         return inner
@@ -117,28 +133,55 @@ def _parse_simple_yaml(yaml_text: str) -> dict[str, Any]:
             data[key] = value_str
             continue
 
-        # Multi-line YAML list
+        # Multi-line YAML list (indented or column-0) or nested mapping
         if rest == "":
-            items: list[str] = []
             j = i + 1
-            while j < len(lines):
-                nxt = lines[j]
-                if not nxt.strip():
-                    j += 1
-                    continue
-                list_m = re.match(r"^\s+-\s+(.*)$", nxt)
-                if list_m:
-                    items.append(_unquote(list_m.group(1).strip()))
-                    j += 1
-                    continue
-                if nxt.startswith(" ") or nxt.startswith("\t"):
-                    j += 1
-                    continue
-                break
-            if items:
+            while j < len(lines) and (not lines[j].strip() or lines[j].lstrip().startswith("#")):
+                j += 1
+            if j < len(lines) and re.match(r"^\s*-\s+(.*)$", lines[j]):
+                items: list[str] = []
+                while j < len(lines):
+                    nxt = lines[j]
+                    if not nxt.strip() or nxt.lstrip().startswith("#"):
+                        j += 1
+                        continue
+                    list_m = re.match(r"^\s*-\s+(.*)$", nxt)
+                    if list_m:
+                        items.append(_unquote(list_m.group(1).strip()))
+                        j += 1
+                        continue
+                    if nxt.startswith(" ") or nxt.startswith("\t"):
+                        j += 1
+                        continue
+                    break
                 data[key] = items
                 i = j
                 continue
+
+            if j < len(lines) and (lines[j].startswith(" ") or lines[j].startswith("\t")):
+                sub_raw: list[str] = []
+                while j < len(lines):
+                    nxt = lines[j]
+                    if not nxt.strip():
+                        sub_raw.append("")
+                        j += 1
+                        continue
+                    if nxt.startswith(" ") or nxt.startswith("\t"):
+                        sub_raw.append(nxt.replace("\t", "  "))
+                        j += 1
+                        continue
+                    break
+                non_empty = [ln for ln in sub_raw if ln.strip()]
+                if non_empty:
+                    min_indent = min(len(ln) - len(ln.lstrip(" ")) for ln in non_empty)
+                    dedented = "\n".join(
+                        ln[min_indent:] if len(ln) >= min_indent else "" for ln in sub_raw
+                    )
+                    sub_map = _parse_simple_yaml(dedented)
+                    data[key] = sub_map if sub_map else ""
+                    i = j
+                    continue
+
             data[key] = ""
             i += 1
             continue
@@ -150,9 +193,7 @@ def _parse_simple_yaml(yaml_text: str) -> dict[str, Any]:
             nxt = lines[j]
             if not nxt.strip():
                 break
-            if (nxt.startswith(" ") or nxt.startswith("\t")) and not re.match(
-                r"^\s+[A-Za-z0-9_.-]+\s*:", nxt
-            ):
+            if nxt.startswith(" ") or nxt.startswith("\t"):
                 val_parts.append(nxt.strip())
                 j += 1
             else:
@@ -242,10 +283,40 @@ def _strip_parentheticals(text: str, *, keep_skill_refs: bool = False) -> str:
 
 
 def _split_sentences(text: str) -> list[str]:
-    """Split text into complete sentences without breaking inside parentheticals."""
-    # Split on sentence-ending punctuation followed by whitespace + capital letter or quote
-    parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z\"'`(])", text) if s.strip()]
-    return parts if parts else ([text.strip()] if text.strip() else [])
+    """Split text into complete sentences without breaking inside parentheticals or abbreviations."""
+    n = len(text)
+    if not text.strip():
+        return []
+
+    parts: list[str] = []
+    start = 0
+    paren_depth = 0
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch in ".!?" and paren_depth == 0:
+            k = i + 1
+            while k < n and text[k].isspace():
+                k += 1
+            if k > i + 1 and k < n and (text[k].isupper() or text[k] in "\"'`("):
+                seg_so_far = text[start : i + 1]
+                if ch != "." or not _ABBREV_RE.search(seg_so_far):
+                    seg = seg_so_far.strip()
+                    if seg:
+                        parts.append(seg)
+                    start = k
+                    i = k
+                    continue
+        i += 1
+
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
 
 
 def compress_description(desc: str, max_tokens: int = 80) -> str:
@@ -338,17 +409,29 @@ def _format_yaml_scalar(value: Any) -> str:
     return text
 
 
+def _render_yaml_entry(lines: list[str], key: str, value: Any, indent: int = 0) -> None:
+    prefix = " " * indent
+    if isinstance(value, dict):
+        if not value:
+            lines.append(f"{prefix}{key}: {{}}")
+        else:
+            lines.append(f"{prefix}{key}:")
+            for sub_k, sub_v in value.items():
+                _render_yaml_entry(lines, str(sub_k), sub_v, indent=indent + 2)
+    elif isinstance(value, list):
+        lines.append(f"{prefix}{key}:")
+        for item in value:
+            lines.append(f"{prefix}  - {_format_yaml_scalar(item)}")
+    else:
+        lines.append(f"{prefix}{key}: {_format_yaml_scalar(value)}")
+
+
 def render_frontmatter(fm: Frontmatter) -> str:
     """Render Frontmatter back to safe YAML frontmatter text."""
     lines = ["---", f"name: {_format_yaml_scalar(fm.name)}"]
     if fm.description:
         lines.append(f"description: {_format_yaml_scalar(fm.description)}")
     for k, v in fm.extra.items():
-        if isinstance(v, list):
-            lines.append(f"{k}:")
-            for item in v:
-                lines.append(f"  - {_format_yaml_scalar(item)}")
-        else:
-            lines.append(f"{k}: {_format_yaml_scalar(v)}")
+        _render_yaml_entry(lines, str(k), v, indent=0)
     lines.append("---")
     return "\n".join(lines)
