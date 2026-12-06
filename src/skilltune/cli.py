@@ -128,6 +128,8 @@ def _print_single_compile(res: CompileResult) -> None:
         print(f"  Offloaded:    {', '.join(res.offloaded_files)}")
     if res.skipped_runtime_files:
         print(f"  Skipped PII:  {', '.join(res.skipped_runtime_files)}")
+    if res.banned_words:
+        print(f"  Banned words: {', '.join(res.banned_words)}")
     print(f"  Validator:    {res.validator_path}")
     if res.lint_report:
         print(

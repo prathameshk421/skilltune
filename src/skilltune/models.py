@@ -444,6 +444,7 @@ class CompileResult:
     offloaded_files: list[str] = field(default_factory=list)
     copied_scripts: list[str] = field(default_factory=list)
     skipped_runtime_files: list[str] = field(default_factory=list)
+    banned_words: list[str] = field(default_factory=list)
     lint_report: LintReport | None = None
     audit_report: AuditReport | None = None
     diff_report: DiffReport | None = None
@@ -461,6 +462,7 @@ class CompileResult:
             "offloaded_files": self.offloaded_files,
             "copied_scripts": self.copied_scripts,
             "skipped_runtime_files": self.skipped_runtime_files,
+            "banned_words": self.banned_words,
             "lint_report": self.lint_report.to_dict() if self.lint_report else None,
             "audit_report": self.audit_report.to_dict() if self.audit_report else None,
             "diff_report": self.diff_report.to_dict() if self.diff_report else None,

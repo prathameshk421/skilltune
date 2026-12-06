@@ -43,7 +43,18 @@ _FORBIDDEN_HEADER_RE = re.compile(
 )
 _QUOTED_OR_TICKED_RE = re.compile(r"(?:`([^`]{1,45})`|[\"“]([^\"”]{1,45})[\"”])")
 _USE_NOT_RE = re.compile(
-    r'\bUse\s+["`“]?([A-Za-z][A-Za-z -]{1,20})["`”]?\s*,\s*not\s+(.+?)(?:[.;]|$)',
+    r'\bUse\s+(["`“][^"`”\n]{1,30}["`”]|[A-Za-z][A-Za-z-]{1,20})\s*,\s*not\s+(.+?)(?:[.;]|$)',
+    re.IGNORECASE,
+)
+_USE_NOT_STOPWORDS = frozenset(
+    {"it", "this", "that", "them", "they", "these", "those", "a", "an", "the", "one", "some", "any", "only"}
+)
+_QUOTED_TERM_LIST_RE = re.compile(
+    r"""\bnever\s+(?:use|write|include|mention|say)\s+((?:(?:`[^`\n]{2,45}`|["“][^"”\n]{2,45}["”])(?:\s*(?:,\s*(?:or|and)\b|,|\bor\b|\band\b|/)\s*)?)+)""",
+    re.IGNORECASE,
+)
+_INLINE_USE_REPLACEMENT_RE = re.compile(
+    r"""\.\s*Use\s+(?:`([^`\n]{1,30})`|["“]([^"”\n]{1,30})["”])""",
     re.IGNORECASE,
 )
 
@@ -278,17 +289,38 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
 
         # "Use X, not Y, Z" AND compiled "`bad` -> `good`" replacements
         for um in _USE_NOT_RE.finditer(line):
-            preferred = um.group(1).strip()
+            raw_pref = um.group(1).strip()
+            pref_is_quoted = raw_pref[0] in ('"', "`", "“") and raw_pref[-1] in ('"', "`", "”")
+            preferred = raw_pref.strip('"`“”').strip()
+            if not preferred:
+                continue
+            if not pref_is_quoted and (
+                " " in preferred or preferred.lower() in _USE_NOT_STOPWORDS
+            ):
+                continue
             avoided_raw = um.group(2)
             for bad in re.split(r",|\bor\b", avoided_raw):
-                cleaned = _clean_forbidden_token(bad.strip(" `\"'“”"))
+                bad_s = bad.strip()
+                if not bad_s:
+                    continue
+                bad_is_quoted = (
+                    len(bad_s) >= 2
+                    and bad_s[0] in ('"', "`", "“")
+                    and bad_s[-1] in ('"', "`", "”")
+                )
+                cleaned = _clean_forbidden_token(bad_s.strip(" `\"'“”"))
                 if not cleaned or not re.match(r"^[A-Za-z]", cleaned):
                     continue
-                if len(cleaned.split()) > 3 or re.search(
+                if re.search(
                     r"\b(?:for\s+conditionals|when\s+\w+|if\s+\w+|instead\s+of)\b",
                     cleaned,
                     re.IGNORECASE,
                 ):
+                    continue
+                if not bad_is_quoted:
+                    if len(cleaned.split()) > 1 or cleaned.lower() in _USE_NOT_STOPWORDS:
+                        continue
+                elif len(cleaned.split()) > 3:
                     continue
                 if cleaned.lower() != preferred.lower():
                     _add_forbidden_term(cleaned, preferred)
@@ -305,14 +337,19 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
                 if cleaned and cleaned.lower() != preferred.lower():
                     _add_forbidden_term(cleaned, preferred or None)
 
-        # "never write `foo`, `bar`" / "never include `foo`"
-        for nm in re.finditer(
-            r"\bnever\s+(?:write|include|mention)\s+((?:`[^`]{2,45}`(?:\s*(?:,\s*(?:or|and)\b|,|\bor\b|\band\b|/)\s*)?)+)",
-            line,
-            re.IGNORECASE,
-        ):
-            for btok in re.findall(r"`([^`]{2,45})`", nm.group(1)):
-                _add_forbidden_term(btok)
+        # 'never use "leverage"' / "never write `foo`, `bar`" / "never include `foo`"
+        for nm in _QUOTED_TERM_LIST_RE.finditer(line):
+            terms_segment = nm.group(1)
+            if "em-dash" in terms_segment.lower() or "em dash" in terms_segment.lower():
+                continue
+            after = line[nm.end() :]
+            rep_hint: str | None = None
+            rm_after = _INLINE_USE_REPLACEMENT_RE.match(after)
+            if rm_after:
+                rep_hint = (rm_after.group(1) or rm_after.group(2) or "").strip() or None
+            extracted = [g1 or g2 for g1, g2 in _QUOTED_OR_TICKED_RE.findall(terms_segment)]
+            for btok in extracted:
+                _add_forbidden_term(btok, rep_hint if len(extracted) == 1 else None)
 
         # "Drop ... (`frugal-analyst`) and ... (`AgentTune`, `AuditKit`)"
         if re.search(r"\bDrop\b", line, re.IGNORECASE):
