@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 
 from skilltune.analyzer import analyze_skill
 from skilltune.emitter import emit_skill_md
+from skilltune.frontmatter import parse_frontmatter
 from skilltune.linter import lint_skill, lint_skill_text
-from skilltune.models import CompileResult, DiffReport, OutputFormat, Profile, SkillIR
+from skilltune.models import CompileResult, DiffReport, Finding, OutputFormat, Profile, Severity, SkillIR
 from skilltune.optimizer import optimize_ir
 from skilltune.parser import extract_script_invocations
 from skilltune.security import (
@@ -38,6 +40,84 @@ _COMPANION_ASSET_DIRS = frozenset(
         "schemas",
     }
 )
+
+
+def _normalize_coverage_tokens(text: str) -> list[str]:
+    """Normalize Markdown text into lowercase alphanumeric words for coverage matching."""
+    cleaned = re.sub(r"[`*_#>~|]", " ", text.lower())
+    cleaned = re.sub(r"[^a-z0-9./:@_-]+", " ", cleaned)
+    return [w.strip(".,;:!?()[]{}\"'") for w in cleaned.split() if w.strip(".,;:!?()[]{}\"'")]
+
+
+def compute_content_coverage(orig_text: str, compiled_corpus: str) -> tuple[float, list[str]]:
+    """Verify source lines appear in compiled SKILL.md or references/ via 6-word sliding window."""
+    try:
+        _, orig_body, _ = parse_frontmatter(orig_text, fallback_name="skill")
+    except ValueError:
+        orig_body = orig_text
+
+    corpus_tokens = _normalize_coverage_tokens(compiled_corpus)
+    corpus_joined = " ".join(corpus_tokens)
+    corpus_windows: set[tuple[str, ...]] = set()
+    if len(corpus_tokens) >= 6:
+        for i in range(len(corpus_tokens) - 5):
+            corpus_windows.add(tuple(corpus_tokens[i : i + 6]))
+
+    checked = 0
+    uncovered: list[str] = []
+    in_fence = False
+
+    for raw_line in orig_body.splitlines():
+        ls = raw_line.strip()
+        if not ls:
+            continue
+        if ls.startswith("```") or ls.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            if ls.startswith("#") or ls.startswith("<") or re.match(r"^[-*_]{3,}$", ls):
+                continue
+            if re.match(r"^\|[\s:|-]+\|$", ls):
+                continue
+            if "preflight_checklist" in ls.lower() or "preflight checklist" in ls.lower():
+                continue
+
+        # Strip leading list markers before tokenizing
+        line_no_bullet = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls)
+        tokens = _normalize_coverage_tokens(line_no_bullet)
+        if len(tokens) < 3:
+            continue
+
+        checked += 1
+        matched = False
+        if len(tokens) >= 6:
+            for i in range(len(tokens) - 5):
+                if tuple(tokens[i : i + 6]) in corpus_windows:
+                    matched = True
+                    break
+        else:
+            phrase = " ".join(tokens)
+            if phrase in corpus_joined:
+                matched = True
+
+        if not matched:
+            uncovered.append(ls[:120])
+
+    if checked == 0:
+        return 100.0, []
+
+    pct = round(100.0 * (checked - len(uncovered)) / checked, 1)
+    return pct, uncovered
+
+
+def _load_compiled_corpus(comp_ir: SkillIR) -> str:
+    comp_corpus = comp_ir.raw_text
+    comp_root = comp_ir.source_path if comp_ir.source_path.is_dir() else comp_ir.source_path.parent
+    refs_dir = comp_root / "references"
+    if refs_dir.is_dir():
+        for rf in sorted(refs_dir.glob("*.md")):
+            comp_corpus += "\n" + safe_read_text(rf, root=comp_root)
+    return comp_corpus
 
 
 def _compute_constraint_preservation(orig_ir: SkillIR, comp_ir: SkillIR) -> tuple[float, list[str]]:
@@ -120,6 +200,9 @@ def diff_skills(orig_path: Path, compiled_path: Path) -> DiffReport:
         reduction = round(100.0 * (orig_ir.raw_tokens - comp_ir.raw_tokens) / orig_ir.raw_tokens, 1)
 
     preserved_pct, missing = _compute_constraint_preservation(orig_ir, comp_ir)
+    coverage_pct, uncovered_lines = compute_content_coverage(
+        orig_ir.raw_text, _load_compiled_corpus(comp_ir)
+    )
 
     return DiffReport(
         orig_path=str(orig_path),
@@ -139,6 +222,8 @@ def diff_skills(orig_path: Path, compiled_path: Path) -> DiffReport:
         compiled_security_findings=len(comp_audit.findings),
         constraints_preserved_pct=preserved_pct,
         missing_constraints=missing,
+        content_coverage_pct=coverage_pct,
+        uncovered_lines=uncovered_lines,
     )
 
 
@@ -313,6 +398,21 @@ def compile_skill(
     lint_report = lint_skill(dest)
     audit_report = audit_skill(dest)
     diff_report = diff_skills(source, dest)
+
+    if diff_report.uncovered_lines:
+        sample = "; ".join(diff_report.uncovered_lines[:3])
+        lint_report.findings.append(
+            Finding(
+                code="COMPILE_CONTENT_DROPPED",
+                severity=Severity.MEDIUM,
+                message=(
+                    f"{len(diff_report.uncovered_lines)} source line(s) not matched in compiled "
+                    f"output ({diff_report.content_coverage_pct:.1f}% coverage): {sample}"
+                ),
+                file="SKILL.md",
+                remediation="Review uncovered lines or adjust offload thresholds so no rules are lost.",
+            )
+        )
 
     return CompileResult(
         source=str(source),

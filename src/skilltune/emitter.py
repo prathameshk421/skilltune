@@ -75,12 +75,19 @@ def _emit_workflow_fsm(ir: SkillIR) -> str:
     return f"<workflow_fsm>\n```mermaid\n{mermaid_src}\n```\n</workflow_fsm>"
 
 
+def _is_raw_block(item: str) -> bool:
+    return item.lstrip().startswith(("```", "~~~", "|"))
+
+
 def _emit_states(ir: SkillIR) -> str:
     blocks: list[str] = []
     for node in _emitted_nodes(ir):
         lines = [f'<state id="{node.id}">']
         for item in _node_bullets(node, ir):
-            lines.append(f"- {item}")
+            if _is_raw_block(item):
+                lines.append(item)
+            else:
+                lines.append(f"- {item}")
         lines.append("</state>")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
@@ -92,7 +99,12 @@ def _emit_markdown_workflow(ir: SkillIR) -> str:
     for idx, node in enumerate(_emitted_nodes(ir), start=1):
         lines.append(f"\n### {idx}. {node.label} (`{node.id}`)")
         for item in _node_bullets(node, ir, tag_free=True):
-            lines.append(f"- {item}")
+            if _is_raw_block(item):
+                lines.append("")
+                lines.append(item)
+                lines.append("")
+            else:
+                lines.append(f"- {item}")
         outs = edges.get(node.id, [])
         if outs:
             trans = ", ".join(
@@ -109,7 +121,11 @@ def _emit_xml_workflow(ir: SkillIR) -> str:
         lbl = xml_escape(node.label, {'"': "&quot;"})
         lines.append(f'  <step id="{xml_escape(node.id)}" label="{lbl}">')
         for item in _node_bullets(node, ir):
-            lines.append(f"    - {item}")
+            if _is_raw_block(item):
+                for raw_ln in item.splitlines():
+                    lines.append(f"    {raw_ln}")
+            else:
+                lines.append(f"    - {item}")
         for elbl, dst in edges.get(node.id, []):
             cond = f' on="{xml_escape(elbl)}"' if elbl else ""
             lines.append(f'    <next target="{xml_escape(dst)}"{cond} />')
@@ -342,6 +358,10 @@ def emit_skill_md(
     parts = [render_frontmatter(ir.frontmatter)]
     if fmt == OutputFormat.MARKDOWN:
         parts.append(f"# {ir.frontmatter.name}")
+
+    if ir.overview_text.strip():
+        ov_lines = [_rewrite_local_links(ln, ir) for ln in ir.overview_text.splitlines()]
+        parts.append(_wrap_section("overview", "Overview", ov_lines, use_xml=use_xml))
 
     parts.append(
         _wrap_section("security_boundary", "Security Boundary", _security_boundary_lines(ir), use_xml=use_xml)
