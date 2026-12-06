@@ -278,6 +278,19 @@ def _safe_copy_package_assets(
     return written, copied_scripts, skipped_runtime
 
 
+_KNOWN_SKILL_ROOT_PARENTS = frozenset({".claude", ".codex", ".agents", ".cursor", ".github"})
+
+
+def _validator_invocation_path(dest: Path, validator_rel: str) -> str:
+    """Return a repo-root-safe validator path when dest sits under a known skills directory."""
+    parts = dest.resolve().parts
+    for idx in range(len(parts) - 2):
+        if parts[idx] in _KNOWN_SKILL_ROOT_PARENTS and parts[idx + 1] == "skills":
+            skill_sub = "/".join(parts[idx:])
+            return f"{skill_sub}/{validator_rel}"
+    return validator_rel
+
+
 def compile_skill(
     source: Path,
     dest: Path,
@@ -308,10 +321,11 @@ def compile_skill(
     validator_rel = "scripts/validate.py"
     if is_dir and (src_root / "scripts" / "validate.py").exists():
         validator_rel = "scripts/skilltune_validate.py"
+    validator_cmd_path = _validator_invocation_path(dest, validator_rel)
 
     compiled_md = emit_skill_md(
         ir,
-        validator_rel_path=validator_rel,
+        validator_rel_path=validator_cmd_path,
         output_format=output_format,
     )
     validator_code = generate_validator_script(ir)

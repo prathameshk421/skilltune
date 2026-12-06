@@ -59,8 +59,14 @@ _HTML_INLINE_OR_VOID_TAGS = frozenset(
 )
 
 _MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_QUOTED_STR_RE = re.compile(r'"[^"\n]*"')
+_PLACEHOLDER_LINK_TARGETS = frozenset(
+    {"url", "link", "href", "path", "file", "target", "example", "...", "uri"}
+)
 _SCRIPT_REF_RE = re.compile(
-    r"(?:python3?(?:\s+-I)?\s+([^\s`\"']*scripts/[^\s`\"']+\.py)|\b(scripts/[A-Za-z0-9_.-]+\.(?:py|sh))\b)"
+    r"(?:python3?(?:\s+-I)?\s+([^\s`\"']*scripts/[A-Za-z0-9_.-]+\.(?:py|sh))"
+    r"|(?<![A-Za-z0-9_./-])((?:(?:\.\./|[A-Za-z0-9_.-]+/)*)scripts/[A-Za-z0-9_.-]+\.(?:py|sh))\b)"
 )
 
 
@@ -544,13 +550,22 @@ def extract_markdown_links(text: str) -> list[tuple[str, str, int]]:
         if in_fence or "](" not in line:
             continue
 
-        for m in _MD_LINK_RE.finditer(line):
+        # Skip markdown links inside inline code spans or double-quoted examples
+        scan_line = _INLINE_CODE_RE.sub("", line)
+        scan_line = _QUOTED_STR_RE.sub("", scan_line)
+        if "](" not in scan_line:
+            continue
+
+        for m in _MD_LINK_RE.finditer(scan_line):
             label, target = m.group(1).strip(), m.group(2).strip()
-            if target.startswith(("http://", "https://", "mailto:", "#")):
+            if target.startswith(("http://", "https://", "mailto:", "#", "tel:", "data:")):
+                continue
+            if any(ch in target for ch in ("<", ">", "{", "}")):
                 continue
             clean_target = target.split("#", 1)[0].split("?", 1)[0]
-            if clean_target:
-                results.append((label, clean_target, idx))
+            if not clean_target or clean_target.lower() in _PLACEHOLDER_LINK_TARGETS:
+                continue
+            results.append((label, clean_target, idx))
 
     return results
 

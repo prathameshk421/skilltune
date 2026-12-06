@@ -500,18 +500,16 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
     if m_sent_words:
         spec.draft_max_sentence_words = int(m_sent_words.group(1))
 
-    # 10. Existing validator scripts in verification sections (preserve safe script + flags)
+    # 10. Existing validator scripts in verification sections (preserve working script path + flags)
     def _is_safe_validator_cmd(cmd: str) -> bool:
-        if cmd.startswith(
-            (
-                "validate.py",
-                "scripts/validate.py",
-                "scripts/skilltune_validate.py",
-                "scripts/skillc_validate.py",
-            )
-        ):
+        script_tok = cmd.split()[0] if cmd.split() else ""
+        base_name = Path(script_tok).name
+        if base_name in ("validate.py", "skilltune_validate.py", "skillc_validate.py"):
             return False
-        if not re.match(r"^scripts/[A-Za-z0-9_.-]+\.py(?:\s|$)", cmd):
+        if not re.match(
+            r"^(?:(?:\.\./|[A-Za-z0-9_.-]+/)*)scripts/[A-Za-z0-9_.-]+\.py(?:\s|$)",
+            cmd,
+        ):
             return False
         # Permit safe documentation placeholders like <path/to/resume.tex> before shell-operator check
         cmd_no_placeholders = re.sub(r"<[A-Za-z0-9_./-]+>", "", cmd)
@@ -534,15 +532,13 @@ def extract_constraints(body: str, sections: list[Section]) -> ConstraintSpec:
                 for cl in blk.code.splitlines():
                     cs = cl.strip()
                     if re.match(r"^python3?\s+", cs) and ".py" in cs:
-                        normalized = re.sub(r"\S*?(scripts/[A-Za-z0-9_.-]+\.py)", r"\1", cs)
-                        normalized = re.sub(r"^python3?\s+(?:-I\s+)?", "", normalized)
+                        normalized = re.sub(r"^python3?\s+(?:-I\s+)?", "", cs).strip()
                         if _is_safe_validator_cmd(normalized):
                             ver_cmds.append(normalized)
         if not ver_cmds:
             for inv in extract_script_invocations(s.raw_text):
-                norm = re.sub(r"^\S*?(scripts/[A-Za-z0-9_.-]+\.py)", r"\1", inv)
-                if _is_safe_validator_cmd(norm):
-                    ver_cmds.append(norm)
+                if _is_safe_validator_cmd(inv):
+                    ver_cmds.append(inv)
     spec.existing_validators = _dedup_preserve(ver_cmds)
 
     return spec
