@@ -479,6 +479,7 @@ def validate_output(
     mode: str = "full",
     max_words: int | None = None,
     max_chars: int | None = None,
+    as_json: bool = False,
 ) -> tuple[int, str, str]:
     """Run a compiled skill package's validator against a generated output file."""
     extra_args = ["--mode", mode]
@@ -486,4 +487,6 @@ def validate_output(
         extra_args.extend(["--max-words", str(max_words)])
     if max_chars is not None:
         extra_args.extend(["--max-chars", str(max_chars)])
+    if as_json:
+        extra_args.append("--json")
     return run_validator_safely(skill_dir, output_file, extra_args=extra_args)

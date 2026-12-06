@@ -370,6 +370,7 @@ def synthesize_fsm(
     sections: list[Section],
     decision_rules: list[DecisionRule],
     has_verification_gate: bool = True,
+    has_generated_validator: bool = True,
     offloaded_sections: set[str] | None = None,
     has_local_state: bool = False,
     untrusted_surfaces: list[str] | None = None,
@@ -455,12 +456,20 @@ def synthesize_fsm(
         edges.append(FSMEdge(src="AGG", dst="EMIT"))
 
         if has_verification_gate:
+            verify_label = (
+                "Run validate.py Gate" if has_generated_validator else "Run Verification Gate"
+            )
+            verify_bullet = (
+                "Run scripts/validate.py; fix all reported errors and re-run until exit 0."
+                if has_generated_validator
+                else "Run bundled checks and confirm verification rules until passing."
+            )
             nodes.append(
                 FSMNode(
                     id="VERIFY",
-                    label="Run validate.py Gate",
+                    label=verify_label,
                     kind="decision",
-                    state_bullets=["Run scripts/validate.py; fix all reported errors and re-run until exit 0."],
+                    state_bullets=[verify_bullet],
                     source_section="verification",
                 )
             )
@@ -568,12 +577,17 @@ def synthesize_fsm(
             edges.append(FSMEdge(src=mid, dst="APPLY_RULES"))
 
         if has_verification_gate:
+            verify_bullet = (
+                "Run scripts/validate.py and bundled checks until exit 0."
+                if has_generated_validator
+                else "Run bundled checks and confirm verification rules until passing."
+            )
             nodes.append(
                 FSMNode(
                     id="VERIFY",
                     label="Run Verification Gate",
                     kind="decision",
-                    state_bullets=["Run scripts/validate.py and bundled checks until exit 0."],
+                    state_bullets=[verify_bullet],
                     source_section="verification",
                 )
             )
@@ -720,12 +734,20 @@ def synthesize_fsm(
         edges.append(FSMEdge(src="STANDALONE", dst="EMIT"))
 
     if has_verification_gate:
+        verify_label = (
+            "Run validate.py Gate" if has_generated_validator else "Run Verification Gate"
+        )
+        verify_bullet = (
+            "Run scripts/validate.py on output; fix every reported error until exit 0."
+            if has_generated_validator
+            else "Run bundled checks and confirm verification rules until passing."
+        )
         nodes.append(
             FSMNode(
                 id="VERIFY",
-                label="Run validate.py Gate",
+                label=verify_label,
                 kind="decision",
-                state_bullets=["Run scripts/validate.py on output; fix every reported error until exit 0."],
+                state_bullets=[verify_bullet],
                 source_section="verification",
             )
         )
