@@ -11,13 +11,20 @@ from skilltune.fsm import render_mermaid
 from skilltune.models import FSMNode, OutputFormat, Profile, SkillIR
 
 
+def _fence_for_text(text: str, char: str = "`", min_len: int = 3) -> str:
+    """Return a code-fence delimiter longer than any run of ``char`` inside ``text``."""
+    runs = re.findall(rf"{re.escape(char)}+", text)
+    longest = max((len(r) for r in runs), default=0)
+    return char * max(min_len, longest + 1)
+
+
 def _rewrite_local_links(text: str, ir: SkillIR) -> str:
     """Rewrite root-relative companion doc links to ``references/<doc>``."""
     out = text
     for existing_ref in ir.existing_references:
         if "/" not in existing_ref and existing_ref.lower().endswith(".md"):
             out = re.sub(
-                rf"(?<![/\w]){re.escape(existing_ref)}(?![\w-])",
+                rf"(?<![/\w.-])(?:\./)?{re.escape(existing_ref)}(?![\w-])",
                 f"references/{existing_ref}",
                 out,
             )
@@ -43,24 +50,35 @@ def _node_bullets(node: FSMNode, ir: SkillIR, *, tag_free: bool = False) -> list
     for ref in node.ref_pointers:
         items.append(f"Read `{ref}` when details or extended tables are needed.")
     if not items:
-        items.append(f"Execute {node.label}.")
+        if node.kind == "decision":
+            items.append(f"Evaluate {node.label} and follow the matching branch.")
+        else:
+            items.append(f"Execute {node.label}.")
     if tag_free:
         items = [
-            it.replace("<output_schema>", "Output Schema").replace("<constraints>", "Constraints")
+            it.replace("<output_schema>", "Output Schema")
+            .replace("<constraints>", "Constraints")
+            .replace("<verification_gate>", "Verification Gate")
             for it in items
         ]
     return items
 
 
-def _emitted_nodes(ir: SkillIR) -> list[FSMNode]:
+def _workflow_nodes(ir: SkillIR, *, include_decisions: bool = False) -> list[FSMNode]:
+    edges_by_src = _edges_by_src(ir) if include_decisions else {}
     out: list[FSMNode] = []
     for node in ir.fsm.nodes:
         if node.kind == "terminal" or node.id == "VERIFY":
             continue
         if node.kind == "decision" and not node.state_bullets and not node.ref_pointers:
-            continue
+            if not (include_decisions and edges_by_src.get(node.id)):
+                continue
         out.append(node)
     return out
+
+
+def _emitted_nodes(ir: SkillIR) -> list[FSMNode]:
+    return _workflow_nodes(ir, include_decisions=False)
 
 
 def _edges_by_src(ir: SkillIR) -> dict[str, list[tuple[str | None, str]]]:
@@ -96,7 +114,7 @@ def _emit_states(ir: SkillIR) -> str:
 def _emit_markdown_workflow(ir: SkillIR) -> str:
     edges = _edges_by_src(ir)
     lines = ["## Workflow"]
-    for idx, node in enumerate(_emitted_nodes(ir), start=1):
+    for idx, node in enumerate(_workflow_nodes(ir, include_decisions=True), start=1):
         lines.append(f"\n### {idx}. {node.label} (`{node.id}`)")
         for item in _node_bullets(node, ir, tag_free=True):
             if _is_raw_block(item):
@@ -117,7 +135,7 @@ def _emit_markdown_workflow(ir: SkillIR) -> str:
 def _emit_xml_workflow(ir: SkillIR) -> str:
     edges = _edges_by_src(ir)
     lines = ["<workflow>"]
-    for node in _emitted_nodes(ir):
+    for node in _workflow_nodes(ir, include_decisions=True):
         lbl = xml_escape(node.label, {'"': "&quot;"})
         lines.append(f'  <step id="{xml_escape(node.id)}" label="{lbl}">')
         for item in _node_bullets(node, ir):
@@ -142,7 +160,7 @@ def _emit_yaml_workflow(ir: SkillIR) -> str:
         f"direction: {ir.fsm.direction}",
         "states:",
     ]
-    for node in _emitted_nodes(ir):
+    for node in _workflow_nodes(ir, include_decisions=True):
         lines.append(f"  - id: {json.dumps(node.id)}")
         lines.append(f"    label: {json.dumps(node.label, ensure_ascii=False)}")
         outs = edges.get(node.id, [])
@@ -273,9 +291,14 @@ def _output_schema_lines(ir: SkillIR) -> list[str]:
             lines.append("- JSON key contract: `{ " + ", ".join(skel_parts) + " }`")
 
     if ir.output_template:
-        lines.append("```text")
-        lines.append(ir.output_template)
-        lines.append("```")
+        tpl = ir.output_template.strip()
+        if tpl.startswith("Follow the exact section layout in `references/"):
+            lines.append(f"- {tpl}")
+        else:
+            fence = _fence_for_text(ir.output_template)
+            lines.append(f"{fence}text")
+            lines.append(ir.output_template)
+            lines.append(fence)
 
     if ir.output_rules and not c.exact_h2_headers:
         for rule in ir.output_rules[:6]:

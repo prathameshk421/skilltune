@@ -47,12 +47,48 @@ def _extract_local_companion_paths(text: str) -> list[str]:
     return out
 
 
+def _fence_for_text(text: str, char: str = "`", min_len: int = 3) -> str:
+    """Return a code-fence delimiter longer than any run of ``char`` inside ``text``."""
+    runs = re.findall(rf"{re.escape(char)}+", text)
+    longest = max((len(r) for r in runs), default=0)
+    return char * max(min_len, longest + 1)
+
+
+def _first_paragraph_outside_fences(text: str) -> str:
+    """Return the first paragraph of ``text`` without splitting inside fenced code blocks."""
+    out: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for ln in text.strip().splitlines():
+        ls = ln.strip()
+        if fence_char is None:
+            if not ls:
+                if out:
+                    break
+                continue
+            if ls.startswith("```") or ls.startswith("~~~"):
+                fence_char = ls[0]
+                fence_len = len(ls) - len(ls.lstrip(fence_char))
+            out.append(ln)
+        else:
+            out.append(ln)
+            if len(ls) >= fence_len and not ls.rstrip(fence_char):
+                fence_char = None
+                fence_len = 0
+    return "\n".join(out).strip()
+
+
 def _rebase_offloaded_links(content: str) -> str:
-    """Rebase root-relative ./reference/ links inside offloaded references/<file>.md."""
-    return re.sub(
-        r"\]\(\./((?:reference|rules|docs|guides|examples)/[^)\s]+)\)",
+    """Rebase root-relative links inside offloaded ``references/<file>.md``."""
+    rebased = re.sub(
+        r"\]\((?:\./)?((?:reference|rules|docs|guides|examples)/[^)\s]+)\)",
         r"](../\1)",
         content,
+    )
+    return re.sub(
+        r"\]\((?:\./)?references/([^)\s]+)\)",
+        r"](\1)",
+        rebased,
     )
 
 
@@ -357,11 +393,25 @@ def optimize_ir(
             offloaded_sections=offloaded_sections,
         )
 
-    # Offload any overflow workflow sections that did not fit into FSM phases
+    # Offload any overflow workflow/mode sections that did not fit into FSM phases
     represented_sections = {n.source_section for n in ir.fsm.nodes if n.source_section}
     effective_secs = unwrap_container_sections(ir.sections)
     has_output_sec = any(s.role == "output_format" for s in effective_secs)
+    overflow_candidates: list[Section] = []
     for sec in effective_secs:
+        if (
+            sec.role == "modes"
+            and sec.children
+            and (
+                sec.title.lower() in ("workflows", "modes")
+                or any(c.title.lower().startswith("mode ") for c in sec.children)
+            )
+        ):
+            overflow_candidates.extend(sec.children)
+        else:
+            overflow_candidates.append(sec)
+
+    for sec in overflow_candidates:
         if (
             sec.title in offloaded_sections
             or sec.title in represented_sections
@@ -370,7 +420,6 @@ def optimize_ir(
                 "verification",
                 "output_format",
                 "decision_rules",
-                "modes",
                 "constraints",
                 "overview",
             )
@@ -409,7 +458,7 @@ def optimize_ir(
                 tokens_saved=estimate_tokens(ov_content),
             )
         )
-        first_para = ir.overview_text.split("\n\n", 1)[0].strip()
+        first_para = _first_paragraph_outside_fences(ir.overview_text)
         ir.overview_text = f"{first_para}\n\nRead `references/{ov_fname}` for full overview details."
 
     # Ensure EVERY offloaded ref and existing static reference is linked in an emitted node
@@ -467,12 +516,13 @@ def optimize_ir(
 
     if ir.output_template and len(ir.output_template.splitlines()) > 35:
         tpl_fname = _clean_ref_filename("output template", used_names)
+        tpl_fence = _fence_for_text(ir.output_template)
         ir.offloaded_references.append(
             OffloadedReference(
                 filename=tpl_fname,
                 title="Output Template",
                 summary="Full example output template.",
-                content=f"# Output Template\n\n```text\n{ir.output_template}\n```\n",
+                content=f"# Output Template\n\n{tpl_fence}text\n{ir.output_template}\n{tpl_fence}\n",
                 source_section="Output format",
                 tokens_saved=estimate_tokens(ir.output_template),
             )
