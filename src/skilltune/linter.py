@@ -31,6 +31,66 @@ _UNTRUSTED_HINT_RE = re.compile(
 )
 
 
+_KNOWN_SKILLS_PREFIX_RE = re.compile(
+    r"^(?:\.(?:claude|codex|agents|cursor|github)/)?skills/([^/]+)/(.+)$"
+)
+
+
+def _find_git_root(start: Path) -> Path | None:
+    """Walk upward from ``start`` to locate the nearest directory containing ``.git``."""
+    cur = start.resolve()
+    for parent in (cur, *cur.parents):
+        if (parent / ".git").exists():
+            return parent
+    return None
+
+
+def _path_exists_in_skill_or_repo(target: str, root: Path) -> bool:
+    """Resolve ``target`` against the skill root, repo root, or sibling skill directories."""
+    target_path = Path(target)
+    if target_path.is_absolute():
+        return target_path.exists()
+
+    # 1. Directly inside the skill package root
+    try:
+        resolved = ensure_within_root(root / target_path, root)
+        if resolved.exists():
+            return True
+    except ValueError:
+        pass
+
+    # 2. Sibling skill path (e.g. ../other-skill/scripts/foo.py)
+    if target.startswith("../"):
+        try:
+            sib_resolved = (root / target_path).resolve()
+            if sib_resolved.exists() and root.resolve().parent in sib_resolved.parents:
+                return True
+        except OSError:
+            pass
+
+    # 3. Repo-root-relative path (walk up to nearest .git parent)
+    git_root = _find_git_root(root)
+    if git_root is not None:
+        try:
+            repo_candidate = ensure_within_root(git_root / target_path, git_root)
+            if repo_candidate.exists():
+                return True
+        except ValueError:
+            pass
+
+    # 4. Known skills-directory prefix (e.g. .claude/skills/<name>/scripts/find.py)
+    m_pref = _KNOWN_SKILLS_PREFIX_RE.match(target.lstrip("./"))
+    if m_pref:
+        skill_dir_name, inner_rel = m_pref.group(1), m_pref.group(2)
+        if skill_dir_name == root.name and (root / inner_rel).exists():
+            return True
+        sibling_candidate = root.parent / skill_dir_name / inner_rel
+        if sibling_candidate.exists():
+            return True
+
+    return False
+
+
 def lint_skill_text(
     raw_text: str,
     target_label: str,
@@ -331,11 +391,7 @@ def lint_skill_text(
             target_path = Path(target)
             if is_runtime_or_sensitive_file(target_path):
                 continue
-            try:
-                resolved = ensure_within_root(root / target_path, root)
-            except ValueError:
-                continue
-            if not resolved.exists():
+            if not _path_exists_in_skill_or_repo(target, root):
                 findings.append(
                     Finding(
                         code="LINT_BROKEN_LINK",
@@ -350,11 +406,7 @@ def lint_skill_text(
         for script_rel in extract_script_invocations(body):
             if "<" in script_rel or ">" in script_rel:
                 continue
-            try:
-                s_resolved = ensure_within_root(root / script_rel, root)
-            except ValueError:
-                continue
-            if not s_resolved.exists():
+            if not _path_exists_in_skill_or_repo(script_rel, root):
                 findings.append(
                     Finding(
                         code="LINT_BROKEN_LINK",

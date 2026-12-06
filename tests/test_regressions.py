@@ -761,3 +761,56 @@ description: Track runs using local state files. Use when the user asks to run t
     (bad / "references" / "history.md").write_text("# History\n", encoding="utf-8")
     bad_lint = lint_skill(bad)
     assert any(f.code == "LINT_BROKEN_LINK" and "history.md" in f.message for f in bad_lint.findings)
+
+
+def test_repo_root_and_sibling_script_paths_and_quoted_link_examples(tmp_path: Path) -> None:
+    """Regression test for issue #5: repo-root/sibling paths resolve cleanly and quoted links are ignored."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    skills_dir = repo / ".claude" / "skills"
+    src = skills_dir / "demo-skill"
+    sibling = skills_dir / "other-skill"
+    (src / "scripts").mkdir(parents=True)
+    (sibling / "scripts").mkdir(parents=True)
+    (src / "scripts" / "find.py").write_text("print('ok')\n", encoding="utf-8")
+    (src / "scripts" / "check_resume.py").write_text("print('ok')\n", encoding="utf-8")
+    (sibling / "scripts" / "ats_scan.py").write_text("print('ok')\n", encoding="utf-8")
+
+    (src / "SKILL.md").write_text(
+        """---
+name: demo-skill
+description: Find repos and run repo-root and sibling checks cleanly. Use when asked to vet repos.
+---
+
+# Demo Skill
+
+## Steps
+1. Run `python3 -I .claude/skills/demo-skill/scripts/find.py`.
+2. Optionally run `../other-skill/scripts/ats_scan.py`.
+3. Format links like "[296 pts](url)" or `[label](example.md)`.
+
+## Verification Gate
+```bash
+python3 .claude/skills/demo-skill/scripts/check_resume.py <output_file>
+```
+""",
+        encoding="utf-8",
+    )
+
+    lint_rep = lint_skill(src)
+    broken = [f for f in lint_rep.findings if f.code == "LINT_BROKEN_LINK"]
+    assert broken == [], f"Unexpected broken link findings: {broken}"
+
+    # Compiling into .claude/skills/<name> emits repo-root-safe validator path and preserves working paths
+    out = skills_dir / "demo-skill-compiled"
+    res = compile_skill(
+        src,
+        out,
+        profile=Profile.SMALL_MODEL,
+        output_format=OutputFormat.MARKDOWN,
+        force=True,
+    )
+    compiled = (out / "SKILL.md").read_text(encoding="utf-8")
+    assert ".claude/skills/demo-skill-compiled/scripts/validate.py" in compiled
+    assert ".claude/skills/demo-skill/scripts/check_resume.py <output_file>" in compiled
+    assert res.lint_report is not None and res.lint_report.error_count == 0

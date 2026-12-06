@@ -292,8 +292,13 @@ def _output_schema_lines(ir: SkillIR) -> list[str]:
 
 
 def _verification_gate_lines(ir: SkillIR, validator_rel_path: str) -> list[str]:
+    from_dir_note = (
+        " (run from this skill's directory)"
+        if validator_rel_path.startswith("scripts/")
+        else ""
+    )
     lines = [
-        "1. Write your output to the target path and run the deterministic validator:",
+        f"1. Write your output to the target path and run the deterministic validator{from_dir_note}:",
         "   ```bash",
         f"   python3 -I {validator_rel_path} <output_file>",
         "   ```",
