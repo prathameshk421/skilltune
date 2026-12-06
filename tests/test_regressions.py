@@ -672,3 +672,37 @@ description: {desc_line}
     assert "### 3. Scam check" in compiled
     assert "- **A.\n" not in compiled
     assert "**A. Primary open-source registries" in compiled
+
+
+def test_banned_word_extraction_ignores_style_notes_and_catches_quoted_bans(tmp_path: Path) -> None:
+    """Regression test for issue #3: ignore 'Use it as a guide, not a fixed script'; catch quoted bans."""
+    src = tmp_path / "draft-skill"
+    src.mkdir()
+    (src / "SKILL.md").write_text(
+        """---
+name: draft-skill
+description: Draft concise outreach notes. Use when the user asks to write outreach drafts.
+---
+
+# Draft Skill
+
+## Drafts
+- Use the four parts in order. Use it as a guide, not a fixed script.
+- Never use "leverage". Use "use".
+- Never write "synergy" or "delve".
+""",
+        encoding="utf-8",
+    )
+    ir = analyze_skill(src)
+    assert "a fixed script" not in ir.constraints.forbidden_words
+    assert "leverage" in ir.constraints.forbidden_words
+    assert "synergy" in ir.constraints.forbidden_words
+    assert "delve" in ir.constraints.forbidden_words
+    assert ir.constraints.word_replacements.get("leverage") == "use"
+
+    dest = tmp_path / "out"
+    res = compile_skill(src, dest, profile=Profile.SMALL_MODEL, output_format=OutputFormat.MARKDOWN)
+    val_src = Path(res.validator_path).read_text(encoding="utf-8")
+    assert '"a fixed script"' not in val_src
+    assert '"leverage"' in val_src
+    assert "leverage" in res.banned_words
