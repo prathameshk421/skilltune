@@ -29,6 +29,21 @@ _XML_SINGLE_LINE_RE = re.compile(
 _XML_OPEN_RE = re.compile(r"^\s*<([a-z][a-z0-9_]{1,31})(?:\s+([^>]*?))?>\s*$")
 _XML_CLOSE_RE = re.compile(r"^\s*</([a-z][a-z0-9_]{1,31})>\s*$")
 _XML_ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"')
+_MERMAID_NODE_LABEL_RE = re.compile(
+    r'^\s*([A-Za-z][A-Za-z0-9_]*)\s*(?:\["([^"]+)"\]|\{"([^"]+)"\}|\[([^\]]+)\]|\{([^}]+)\})'
+)
+_XML_NEXT_TAG_RE = re.compile(r"^\s*<next\b[^>]*/?>\s*$")
+
+_SEMANTIC_XML_SECTIONS: dict[str, tuple[str, str]] = {
+    "security_boundary": ("Security Boundary", "security"),
+    "overview": ("Overview", "overview"),
+    "decision_rules": ("Decision Rules", "decision_rules"),
+    "constraints": ("Constraints", "constraints"),
+    "output_schema": ("Output Schema", "output_format"),
+    "verification_gate": ("Verification Gate", "verification"),
+    "output_and_tdd_gate": ("Verification Gate", "verification"),
+}
+_WORKFLOW_XML_TAGS = frozenset({"workflow_fsm", "state", "workflow"})
 
 _HTML_INLINE_OR_VOID_TAGS = frozenset(
     {
@@ -420,6 +435,150 @@ def parse_blocks(text: str, start_line: int = 1) -> list[MarkdownBlock]:
     return blocks
 
 
+def _extract_fsm_node_labels(blocks: list[MarkdownBlock]) -> dict[str, str]:
+    """Extract ``node_id -> label`` mappings from Mermaid definitions inside ``<workflow_fsm>``."""
+    labels: dict[str, str] = {}
+    for blk in blocks:
+        if isinstance(blk, XmlBlock) and blk.tag == "workflow_fsm":
+            for line in blk.content.splitlines():
+                m = _MERMAID_NODE_LABEL_RE.match(line)
+                if m:
+                    nid = m.group(1)
+                    lbl = (m.group(2) or m.group(3) or m.group(4) or m.group(5) or "").strip()
+                    if lbl:
+                        labels[nid] = lbl
+    return labels
+
+
+def _xml_blocks_to_sections(blocks: list[MarkdownBlock], lines: list[str], start_line: int) -> list[Section]:
+    """Convert a headingless XML-structured body into semantic ``Section`` objects."""
+    fsm_labels = _extract_fsm_node_labels(blocks)
+    sections: list[Section] = []
+    pending_non_xml: list[MarkdownBlock] = []
+
+    def _flush_non_xml() -> None:
+        if not pending_non_xml:
+            return
+        s_line = pending_non_xml[0].start_line
+        e_line = pending_non_xml[-1].end_line
+        raw_slice = "\n".join(
+            lines[max(0, s_line - start_line) : max(0, e_line - start_line + 1)]
+        ).strip()
+        title = "Preamble" if not sections else "Overview"
+        sections.append(
+            Section(
+                level=2,
+                title=title,
+                slug=slugify(title),
+                start_line=s_line,
+                end_line=e_line,
+                blocks=list(pending_non_xml),
+                children=[],
+                raw_text=raw_slice,
+                role="general",
+            )
+        )
+        pending_non_xml.clear()
+
+    for blk in blocks:
+        if not isinstance(blk, XmlBlock):
+            pending_non_xml.append(blk)
+            continue
+
+        _flush_non_xml()
+
+        if blk.tag == "workflow_fsm":
+            # Structural FSM diagram; labels are already extracted above and must not become a state.
+            continue
+
+        if blk.tag == "state":
+            sid = blk.attrs.get("id", "").strip()
+            title = fsm_labels.get(sid) or (f"State {sid}" if sid else "State")
+            inner_blocks = parse_blocks(blk.content, start_line=blk.start_line + 1) if blk.content else []
+            sections.append(
+                Section(
+                    level=2,
+                    title=title,
+                    slug=slugify(title),
+                    start_line=blk.start_line,
+                    end_line=blk.end_line,
+                    blocks=inner_blocks,
+                    children=[],
+                    raw_text=blk.content,
+                    role="workflow",
+                )
+            )
+            continue
+
+        if blk.tag == "workflow":
+            nested_xml, _ = extract_xml_blocks(blk.content, start_line=blk.start_line + 1)
+            step_blocks = [sb for sb in nested_xml if sb.tag == "step"]
+            if step_blocks:
+                for sb in step_blocks:
+                    sid = sb.attrs.get("id", "").strip()
+                    title = sb.attrs.get("label", "").strip() or (f"State {sid}" if sid else "State")
+                    clean_lines = [
+                        ln for ln in sb.content.splitlines() if not _XML_NEXT_TAG_RE.match(ln)
+                    ]
+                    clean_text = "\n".join(clean_lines).strip()
+                    inner_blocks = (
+                        parse_blocks(clean_text, start_line=sb.start_line + 1) if clean_text else []
+                    )
+                    sections.append(
+                        Section(
+                            level=2,
+                            title=title,
+                            slug=slugify(title),
+                            start_line=sb.start_line,
+                            end_line=sb.end_line,
+                            blocks=inner_blocks,
+                            children=[],
+                            raw_text=clean_text,
+                            role="workflow",
+                        )
+                    )
+            else:
+                inner_blocks = parse_blocks(blk.content, start_line=blk.start_line + 1) if blk.content else []
+                sections.append(
+                    Section(
+                        level=2,
+                        title="Workflow",
+                        slug="workflow",
+                        start_line=blk.start_line,
+                        end_line=blk.end_line,
+                        blocks=inner_blocks,
+                        children=[],
+                        raw_text=blk.content,
+                        role="workflow",
+                    )
+                )
+            continue
+
+        if blk.tag in _SEMANTIC_XML_SECTIONS:
+            title, role = _SEMANTIC_XML_SECTIONS[blk.tag]
+        else:
+            title = blk.tag.replace("_", " ").title()
+            role = "general"
+
+        inner_blocks = parse_blocks(blk.content, start_line=blk.start_line + 1) if blk.content else []
+        sections.append(
+            Section(
+                level=2,
+                title=title,
+                slug=slugify(title),
+                start_line=blk.start_line,
+                end_line=blk.end_line,
+                blocks=inner_blocks,
+                children=[],
+                raw_text=blk.content,
+                role=role,
+            )
+        )
+
+    _flush_non_xml()
+    return sections
+
+
 def parse_markdown(body: str, start_line: int = 1) -> list[Section]:
     """Parse Markdown body into a hierarchical tree of ``Section`` objects."""
     lines = body.splitlines()
@@ -464,6 +623,14 @@ def parse_markdown(body: str, start_line: int = 1) -> list[Section]:
 
     if not flat_headings:
         blocks = parse_blocks(body, start_line=start_line)
+        has_semantic_xml = any(
+            isinstance(b, XmlBlock) and (b.tag in _SEMANTIC_XML_SECTIONS or b.tag in _WORKFLOW_XML_TAGS)
+            for b in blocks
+        )
+        if has_semantic_xml:
+            xml_sections = _xml_blocks_to_sections(blocks, lines, start_line=start_line)
+            if xml_sections:
+                return xml_sections
         end_line = start_line + max(0, len(lines) - 1)
         return [
             Section(

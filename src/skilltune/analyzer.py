@@ -135,15 +135,18 @@ def _classify_section(sec: Section) -> str:
 def _flatten_sections(sections: list[Section]) -> list[Section]:
     out: list[Section] = []
     for s in sections:
-        s.role = _classify_section(s)
+        if s.role == "general":
+            s.role = _classify_section(s)
         out.append(s)
         for child in s.children:
-            child.role = _classify_section(child)
+            if child.role == "general":
+                child.role = _classify_section(child)
             if child.role == "general" and s.role != "general":
                 child.role = s.role
             out.append(child)
             for grand in child.children:
-                grand.role = _classify_section(grand)
+                if grand.role == "general":
+                    grand.role = _classify_section(grand)
                 if grand.role == "general":
                     grand.role = child.role
                 out.append(grand)
@@ -192,10 +195,10 @@ def _render_non_xml_blocks(sec: Section) -> str:
 
 
 def _extract_overview_text(sections: list[Section]) -> str:
-    """Collect intro prose, tables, and code blocks from Preamble or H1 wrapper sections."""
+    """Collect intro prose, tables, and code blocks from Preamble, Overview, or H1 wrapper sections."""
     parts: list[str] = []
     for sec in sections:
-        if sec.title.lower() == "preamble":
+        if sec.title.lower() == "preamble" or sec.role == "overview":
             rendered = _render_non_xml_blocks(sec)
             if rendered:
                 parts.append(rendered)
@@ -624,6 +627,21 @@ def _extract_decision_rules(sections: list[Section]) -> list[DecisionRule]:
                         action=action,
                     )
                 )
+        if not rules:
+            for blk in sec.blocks:
+                if blk.kind == "table" and len(blk.headers) >= 4:
+                    hdrs = [h.strip().lower() for h in blk.headers[:4]]
+                    if hdrs == ["#", "rule", "condition", "action"]:
+                        for row in blk.rows:
+                            if len(row) >= 4 and row[0].strip().isdigit():
+                                rules.append(
+                                    DecisionRule(
+                                        order=int(row[0].strip()),
+                                        name=row[1].strip(),
+                                        condition=row[2].strip(),
+                                        action=row[3].strip(),
+                                    )
+                                )
     return rules
 
 
@@ -723,6 +741,16 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
         constraints.draft_forbid_em_dash = True
 
     # Collect verification rules/checklists alongside existing validator commands
+    _ver_boilerplate_re = re.compile(
+        r"^(?:"
+        r"write\s+your\s+output\s+to\s+the\s+target\s+path|"
+        r"when\s+validating\s+outreach\s+drafts|"
+        r"run\s+the\s+bundled\s+domain\s+check|"
+        r"if\s+exit\s+code\s*!=\s*0|"
+        r"fix\s+every\s+`?\[fail\]`?\s+message"
+        r")",
+        re.IGNORECASE,
+    )
     ver_rules: list[str] = []
     for sec in flat:
         if sec.role == "verification":
@@ -730,7 +758,9 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
                 ls = line.strip()
                 m_item = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", ls)
                 if m_item:
-                    ver_rules.append(m_item.group(1).strip())
+                    item = re.sub(r"^Confirm:\s*", "", m_item.group(1).strip(), flags=re.IGNORECASE)
+                    if item and not _ver_boilerplate_re.match(item):
+                        ver_rules.append(item)
     ver_rules = _dedup_preserve(ver_rules)[:8]
 
     # Core constraints: hard DO/NEVER/exact-count rules not belonging strictly to output schema
