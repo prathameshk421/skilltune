@@ -280,6 +280,7 @@ class SkillIR:
     profile: Profile = Profile.HYBRID_FSM
     output_format: OutputFormat = OutputFormat.HYBRID_FSM
     sections: list[Section] = field(default_factory=list)
+    overview_text: str = ""
     raw_text: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -421,6 +422,8 @@ class DiffReport:
     compiled_security_findings: int
     constraints_preserved_pct: float
     missing_constraints: list[str] = field(default_factory=list)
+    content_coverage_pct: float = 100.0
+    uncovered_lines: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

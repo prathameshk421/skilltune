@@ -85,34 +85,83 @@ def unwrap_container_sections(sections: list[Section]) -> list[Section]:
     return expanded
 
 
-def _extract_raw_bullets(raw_text: str, limit: int) -> list[str]:
+def _is_bare_transition_stub(line: str) -> bool:
+    """Detect short lead-in stubs like 'Then:' or 'Also:' that carry no standalone rule."""
+    return bool(re.match(r"^(?:then|also|next|finally|otherwise|plus)\s*:$", line.strip(), re.IGNORECASE))
+
+
+def _extract_raw_bullets(
+    raw_text: str,
+    limit: int,
+    *,
+    preserve_blocks: bool = False,
+    skip_fences: bool = False,
+) -> list[str]:
     bullets: list[str] = []
     fenced_script_cmds: list[tuple[str, str]] = []
     companion_link_items: list[tuple[str, str]] = []
-    in_fence = False
-    for line in raw_text.splitlines():
-        ls = line.strip()
+    lines = raw_text.splitlines()
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        ls = lines[i].strip()
+        if not ls:
+            i += 1
+            continue
+
+        # Fenced code block
         if ls.startswith("```") or ls.startswith("~~~"):
-            in_fence = not in_fence
+            fence_char = ls[0]
+            fence_header = ls
+            code_lines: list[str] = []
+            j = i + 1
+            while j < n:
+                cls = lines[j].strip()
+                if cls.startswith(fence_char * 3) and not cls.rstrip(fence_char):
+                    break
+                code_lines.append(lines[j])
+                m_sc = _SCRIPT_PATH_RE.search(cls)
+                if m_sc and not cls.startswith("#"):
+                    fenced_script_cmds.append((m_sc.group(1), cls[:120]))
+                j += 1
+            if preserve_blocks and not skip_fences and code_lines and len(bullets) < limit:
+                fenced_block = "\n".join([fence_header, *code_lines, fence_char * 3])
+                bullets.append(fenced_block)
+            i = j + 1
             continue
-        if in_fence:
-            m_sc = _SCRIPT_PATH_RE.search(ls)
-            if m_sc and not ls.startswith("#"):
-                fenced_script_cmds.append((m_sc.group(1), ls[:120]))
+
+        # Pipe table
+        if ls.startswith("|"):
+            table_lines: list[str] = []
+            j = i
+            while j < n and lines[j].strip().startswith("|"):
+                table_lines.append(lines[j].strip())
+                j += 1
+            if preserve_blocks and len(table_lines) >= 2 and len(bullets) < limit:
+                bullets.append("\n".join(table_lines))
+            i = j
             continue
-        if not ls or ls.startswith("|"):
-            continue
+
         m_item = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", ls)
         text_cand = m_item.group(1).strip() if m_item else ls
         for m_lk in _COMPANION_LINK_RE.finditer(text_cand):
             companion_link_items.append((m_lk.group(1), text_cand))
+
         if m_item:
             if len(bullets) < limit:
                 bullets.append(m_item.group(1).strip())
+        elif _is_bare_transition_stub(ls):
+            pass
         elif _BOLD_LABEL_RE.match(ls) and len(bullets) < limit:
             bullets.append(ls)
-        elif not bullets and not ls.startswith("#") and not ls.startswith("<"):
-            bullets.append(ls)
+        elif not ls.startswith("#") and not ls.startswith("<"):
+            if preserve_blocks:
+                if len(bullets) < limit:
+                    bullets.append(ls)
+            elif not bullets:
+                bullets.append(ls)
+        i += 1
 
     joined_lower = "\n".join(bullets).lower()
     seen_scripts: set[str] = set()
@@ -170,10 +219,13 @@ def _compact_bullets(
     limit: int = 7,
     is_offloaded: bool = True,
     offloaded_sections: set[str] | None = None,
+    skip_fences: bool = False,
 ) -> list[str]:
     offloaded = offloaded_sections or set()
     if not is_offloaded:
-        bullets = _extract_raw_bullets(sec.raw_text, limit=limit)
+        bullets = _extract_raw_bullets(
+            sec.raw_text, limit=limit, preserve_blocks=True, skip_fences=skip_fences
+        )
         for child in sec.children:
             if len(bullets) >= limit:
                 break
@@ -182,18 +234,34 @@ def _compact_bullets(
                 if child_items:
                     bullets.append(f"**{child.title}:** {' '.join(child_items[:2])}")
                 continue
-            child_items = _extract_raw_bullets(child.raw_text, limit=12)
+            child_items = _extract_raw_bullets(
+                child.raw_text, limit=12, preserve_blocks=True, skip_fences=skip_fences
+            )
             if child_items:
-                bullets.extend(_pack_child_bullets(child.title, child_items))
+                plain_items: list[str] = []
+                for it in child_items:
+                    if it.startswith(("```", "~~~", "|")):
+                        if plain_items:
+                            bullets.extend(_pack_child_bullets(child.title, plain_items))
+                            plain_items = []
+                        bullets.append(it)
+                    else:
+                        plain_items.append(it)
+                if plain_items:
+                    bullets.extend(_pack_child_bullets(child.title, plain_items))
             elif child.children:
                 sub_parts: list[str] = []
                 for gc in child.children:
-                    sub_parts.extend(_extract_raw_bullets(gc.raw_text, limit=6))
+                    sub_parts.extend(_extract_raw_bullets(gc.raw_text, limit=6, preserve_blocks=True))
                 if sub_parts:
-                    bullets.extend(_pack_child_bullets(child.title, sub_parts))
+                    plain_sub = [p for p in sub_parts if not p.startswith(("```", "~~~", "|"))]
+                    block_sub = [p for p in sub_parts if p.startswith(("```", "~~~", "|"))]
+                    if plain_sub:
+                        bullets.extend(_pack_child_bullets(child.title, plain_sub))
+                    bullets.extend(block_sub)
         return bullets[:limit]
 
-    bullets = _extract_raw_bullets(sec.raw_text, limit=limit)
+    bullets = _extract_raw_bullets(sec.raw_text, limit=limit, preserve_blocks=False)
     if sec.children and len(bullets) < limit:
         for child in sec.children:
             if len(bullets) >= limit:
@@ -440,20 +508,17 @@ def synthesize_fsm(
             standalone_sec = sec
         elif sec.role == "output_format":
             output_sec = sec
-        elif sec.role in ("appendix", "verification", "security"):
+        elif sec.role in ("verification", "security"):
             continue
-        elif "writing style" in t_low or "style guide" in t_low:
-            # Style rules belong in <constraints> / references/, not duplicate FSM phases
+        elif sec.role == "appendix" and sec.title in offloaded:
             continue
-        elif sec.role in ("intake", "workflow", "vetting", "decision_rules", "tracking", "general"):
+        elif ("writing style" in t_low or "style guide" in t_low) and sec.title in offloaded:
+            # Offloaded style guides live in references/ + <constraints>
+            continue
+        elif sec.role in ("intake", "workflow", "vetting", "decision_rules", "tracking", "general", "appendix"):
             if t_low == "preamble":
                 continue
             workflow_secs.append(sec)
-
-    # Drop top-level Routine summary when explicit phase sections already represent every step
-    non_routine = [s for s in workflow_secs if s.title.lower() != "routine"]
-    if len(non_routine) >= 3:
-        workflow_secs = non_routine
 
     # Prefer concise phase set when routine exists
     if not workflow_secs:
@@ -463,8 +528,8 @@ def synthesize_fsm(
             if s.role not in ("appendix", "verification", "output_format") and s.title.lower() != "preamble"
         ][:5]
 
-    # Limit FSM action states to at most 7 crisp phases
-    selected_phases = workflow_secs[:7]
+    # Limit FSM action states to at most 8 crisp phases (overflow sections are offloaded by optimizer)
+    selected_phases = workflow_secs[:8]
 
     nodes.append(
         FSMNode(
@@ -520,9 +585,19 @@ def synthesize_fsm(
         edges.append(FSMEdge(src=prev_id, dst=sid, label=edge_lbl))
         prev_id = sid
 
-    emit_bullets = _compact_bullets(output_sec, limit=4) if output_sec else [
-        "Emit structured output conforming strictly to <output_schema>."
-    ]
+    emit_bullets = (
+        _compact_bullets(
+            output_sec,
+            limit=8,
+            is_offloaded=False,
+            offloaded_sections=offloaded,
+            skip_fences=True,
+        )
+        if output_sec
+        else ["Emit structured output conforming strictly to <output_schema>."]
+    )
+    if not emit_bullets:
+        emit_bullets = ["Emit structured output conforming strictly to <output_schema>."]
     nodes.append(
         FSMNode(
             id="EMIT",

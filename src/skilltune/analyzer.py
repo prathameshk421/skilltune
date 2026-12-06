@@ -115,6 +115,46 @@ def _clean_forbidden_token(tok: str) -> str | None:
     return t
 
 
+def _render_non_xml_blocks(sec: Section) -> str:
+    """Render non-XML blocks from a preamble or H1 intro section back to Markdown."""
+    chunks: list[str] = []
+    for blk in sec.blocks:
+        if blk.kind == "xml":
+            continue
+        if blk.kind == "paragraph":
+            if blk.text.strip():
+                chunks.append(blk.text.strip())
+        elif blk.kind == "table":
+            if blk.raw_text.strip():
+                chunks.append(blk.raw_text.strip())
+        elif blk.kind == "list":
+            if blk.raw_text.strip():
+                chunks.append(blk.raw_text.strip())
+        elif blk.kind == "code":
+            lang = blk.language or ""
+            chunks.append(f"```{lang}\n{blk.code}\n```")
+        elif blk.kind == "blockquote":
+            if blk.text.strip():
+                quoted = "\n".join(f"> {ln}" for ln in blk.text.splitlines())
+                chunks.append(quoted)
+    return "\n\n".join(chunks).strip()
+
+
+def _extract_overview_text(sections: list[Section]) -> str:
+    """Collect intro prose, tables, and code blocks from Preamble or H1 wrapper sections."""
+    parts: list[str] = []
+    for sec in sections:
+        if sec.title.lower() == "preamble":
+            rendered = _render_non_xml_blocks(sec)
+            if rendered:
+                parts.append(rendered)
+        elif sec.level == 1 and sec.children and sec.blocks:
+            rendered = _render_non_xml_blocks(sec)
+            if rendered:
+                parts.append(rendered)
+    return "\n\n".join(parts).strip()
+
+
 def _dedup_preserve(items: list[str]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
@@ -634,7 +674,7 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
         if (
             re.search(r"\b(?:MUST|NEVER|ALWAYS|FORBIDDEN|NON-NEGOTIABLE|HARD-BANNED)\b", ls)
             or re.search(
-                r"(?:^|\*\*|\b)(?:Never|Always)\s+(?:cram|larp|invent|write|guess|send|submit|claim|copy|use|omit|preserve|keep)\b",
+                r"(?:^|\*\*|\b)(?:Never|Always)\s+(?:cram|larp|invent|write|guess|send|submit|claim|copy|use|omit|preserve|keep|call|run|execute|fetch|delete|modify|push|commit|expose|leak|bypass|skip|ignore|hardcode)\b",
                 ls,
                 re.IGNORECASE,
             )
@@ -651,6 +691,8 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
             if clean and clean not in sec_rules and len(clean) <= 240:
                 core_constraints.append(clean)
     core_constraints = _dedup_preserve(core_constraints)[:22]
+
+    overview_text = _extract_overview_text(sections)
 
     return SkillIR(
         source_path=source_path,
@@ -671,5 +713,6 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
         instruction_count=count_instructions(raw_text),
         profile=profile,
         sections=sections,
+        overview_text=overview_text,
         raw_text=raw_text,
     )

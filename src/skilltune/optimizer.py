@@ -71,10 +71,13 @@ def _has_large_table(sec: Section) -> bool:
     return any(_has_large_table(ch) for ch in sec.children)
 
 
-def _tighten_bullet(text: str, max_chars: int = 230) -> str:
+def _tighten_bullet(text: str, max_chars: int = 230, *, keep_trailing_colon: bool = False) -> str:
     """Compress verbose prose bullets while preserving code, thresholds, and URLs."""
-    cleaned = re.sub(r"\s+", " ", text).strip()
-    if cleaned.endswith(":"):
+    stripped = text.strip()
+    if stripped.startswith(("```", "~~~", "|")):
+        return stripped
+    cleaned = re.sub(r"\s+", " ", stripped).strip()
+    if cleaned.endswith(":") and not keep_trailing_colon:
         cleaned = cleaned[:-1].strip()
     limit = 300 if ("`" in cleaned or "http" in cleaned or "scripts/" in cleaned) else max_chars
     if len(cleaned) <= limit:
@@ -245,10 +248,19 @@ def _rewrite_state_bullets(
     cleaned: list[str] = []
     seen: set[str] = set()
     bullet_char_limit = 230 if node_is_offloaded else 320
-    for b in node.state_bullets:
+    raw_bullets = node.state_bullets
+    for idx, b in enumerate(raw_bullets):
         if "preflight_checklist" in b.lower() or "preflight checklist" in b.lower():
             continue
-        tight = _tighten_bullet(b, max_chars=bullet_char_limit)
+        next_is_block = (
+            idx + 1 < len(raw_bullets)
+            and raw_bullets[idx + 1].lstrip().startswith(("```", "~~~", "|"))
+        )
+        tight = _tighten_bullet(
+            b,
+            max_chars=bullet_char_limit,
+            keep_trailing_colon=next_is_block,
+        )
         key = tight.lower()
         if tight and key not in seen:
             seen.add(key)
@@ -330,6 +342,50 @@ def optimize_ir(
             max_bullets=max_bullets,
             offloaded_sections=offloaded_sections,
         )
+
+    # Offload any overflow workflow sections that did not fit into FSM phases
+    represented_sections = {n.source_section for n in ir.fsm.nodes if n.source_section}
+    for sec in unwrap_container_sections(ir.sections):
+        if (
+            sec.title in offloaded_sections
+            or sec.title in represented_sections
+            or sec.role in ("security", "verification", "output_format", "decision_rules", "modes")
+            or sec.title.lower() == "preamble"
+        ):
+            continue
+        full_text = _full_section_text(sec)
+        if not full_text:
+            continue
+        fname = _clean_ref_filename(sec.title, used_names)
+        full_content = _rebase_offloaded_links(f"# {sec.title}\n\n{full_text}".strip())
+        offloads.append(
+            OffloadedReference(
+                filename=fname,
+                title=sec.title,
+                summary=f"Detailed guidance for {sec.title}.",
+                content=full_content + "\n",
+                source_section=sec.title,
+                tokens_saved=estimate_tokens(full_content),
+            )
+        )
+        offloaded_sections.add(sec.title)
+
+    # Offload oversized overview text so it is preserved without bloating SKILL.md
+    if ir.overview_text and estimate_tokens(ir.overview_text) > eff_tokens:
+        ov_fname = _clean_ref_filename("overview", used_names)
+        ov_content = _rebase_offloaded_links(f"# Overview\n\n{ir.overview_text}".strip())
+        offloads.append(
+            OffloadedReference(
+                filename=ov_fname,
+                title="Overview",
+                summary="Extended overview and context.",
+                content=ov_content + "\n",
+                source_section="Overview",
+                tokens_saved=estimate_tokens(ov_content),
+            )
+        )
+        first_para = ir.overview_text.split("\n\n", 1)[0].strip()
+        ir.overview_text = f"{first_para}\n\nRead `references/{ov_fname}` for full overview details."
 
     # Ensure EVERY offloaded ref and existing static reference is linked in an emitted node
     emitted_nodes = [n for n in ir.fsm.nodes if _is_emitted_node(n)]

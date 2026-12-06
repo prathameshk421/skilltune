@@ -119,6 +119,11 @@ def _print_single_compile(res: CompileResult) -> None:
             f"  Instructions: {diff.orig_instructions} -> {diff.compiled_instructions}"
         )
         print(f"  Constraints:  {diff.constraints_preserved_pct:.1f}% preserved")
+        if diff.uncovered_lines:
+            print(
+                f"  Coverage:     {diff.content_coverage_pct:.1f}% "
+                f"({len(diff.uncovered_lines)} source line(s) unmatched)"
+            )
     if res.offloaded_files:
         print(f"  Offloaded:    {', '.join(res.offloaded_files)}")
     if res.skipped_runtime_files:
@@ -457,8 +462,11 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         print(f"  Lint warnings: {rep.orig_lint_warnings} -> {rep.compiled_lint_warnings}")
         print(f"  Sec findings:  {rep.orig_security_findings} -> {rep.compiled_security_findings}")
         print(f"  Constraints:   {rep.constraints_preserved_pct:.1f}% preserved")
+        print(f"  Coverage:      {rep.content_coverage_pct:.1f}% source lines matched")
         if rep.missing_constraints:
             print(f"  Missing:       {', '.join(rep.missing_constraints)}")
+        if rep.uncovered_lines:
+            print(f"  Uncovered:     {len(rep.uncovered_lines)} line(s)")
     return 0
 
 

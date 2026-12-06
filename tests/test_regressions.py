@@ -7,10 +7,10 @@ import sys
 from pathlib import Path
 
 from skilltune.analyzer import analyze_skill
-from skilltune.compiler import compile_skill
+from skilltune.compiler import compile_skill, compute_content_coverage
 from skilltune.frontmatter import compress_description
 from skilltune.linter import lint_skill
-from skilltune.models import Profile
+from skilltune.models import OutputFormat, Profile
 from skilltune.security import audit_skill
 
 
@@ -533,3 +533,96 @@ For each tool:
     assert "Pydantic" in compiled_md
     assert "readOnlyHint" in compiled_md
     assert lint_skill(dest).error_count == 0
+
+
+def test_compile_preserves_intro_tables_code_blocks_routine_and_output_rules(tmp_path: Path) -> None:
+    """Regression test for issue #1: no silent dropping of prose, tables, code blocks, or numbered lists."""
+    src = tmp_path / "demo-skill"
+    (src / "scripts").mkdir(parents=True)
+    (src / "scripts" / "find.py").write_text("print('ok')\n", encoding="utf-8")
+    (src / "SKILL.md").write_text(
+        """---
+name: demo-skill
+description: Find and vet open-source repos for a user. Use when the user asks for repos to contribute to.
+---
+
+# Demo skill
+
+This skill finds repos where a first PR is likely to get merged. Never call the GitHub API with curl.
+
+| Step | Tool |
+|---|---|
+| Search | `scripts/find.py` |
+
+## Setup
+If the tool is missing, show the user this command:
+
+```bash
+git clone https://github.com/example/tool ../tool && cd ../tool && npm install
+```
+
+## Vetting
+- Check recent commits and maintainer responsiveness.
+
+## Ranking
+- Prioritize repos with good first issues.
+
+## Output format
+```
+**1. <Repo>** · score <n>
+```
+Then:
+- **Do this week:** 3 actions in order
+
+Show 5–8 repos.
+
+## Routine
+1. Read `profile.md` and `history.md`.
+2. Run `python3 -I scripts/find.py`.
+3. Present, and append to `history.md`.
+""",
+        encoding="utf-8",
+    )
+
+    dest = tmp_path / "out"
+    res = compile_skill(
+        src,
+        dest,
+        profile=Profile.SMALL_MODEL,
+        output_format=OutputFormat.MARKDOWN,
+        force=True,
+    )
+    compiled = (dest / "SKILL.md").read_text(encoding="utf-8")
+
+    # 1. Intro prose + curl rule + tools table preserved in Overview
+    assert "This skill finds repos where a first PR is likely to get merged." in compiled
+    assert "Never call the GitHub API with curl." in compiled
+    assert "| Search | `scripts/find.py` |" in compiled
+    # 2. Fenced code block inside Setup preserved with lead-in colon
+    assert "If the tool is missing, show the user this command:" in compiled
+    assert "git clone https://github.com/example/tool ../tool && cd ../tool && npm install" in compiled
+    # 3. Numbered-list-only Routine section preserved even with 3+ other sections
+    assert "Read `profile.md` and `history.md`." in compiled
+    assert "Run `python3 -I scripts/find.py`." in compiled
+    assert "Present, and append to `history.md`." in compiled
+    # 4. Output format post-fence items preserved without bare `- Then`
+    assert "- Then\n" not in compiled
+    assert "**Do this week:** 3 actions in order" in compiled
+    assert "Show 5–8 repos." in compiled
+    # 5. Coverage check reports 100%
+    assert res.diff_report is not None
+    assert res.diff_report.content_coverage_pct == 100.0
+    assert res.diff_report.uncovered_lines == []
+
+
+def test_content_coverage_detects_dropped_lines() -> None:
+    orig = (
+        "---\nname: s\ndescription: d\n---\n\n"
+        "# S\n\n"
+        "Never call the GitHub API with curl directly.\n"
+        "Always check recent commits before recommending a repo.\n"
+    )
+    compiled = "Always check recent commits before recommending a repo.\n"
+    pct, uncovered = compute_content_coverage(orig, compiled)
+    assert pct == 50.0
+    assert any("GitHub API with curl" in line for line in uncovered)
