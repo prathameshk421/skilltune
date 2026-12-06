@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -183,7 +184,11 @@ def run_wizard(
                     print_fn(f"[OK] Installed skilltune agent skill at {skill_md}")
                 elif action == "5":
                     pkg_raw = input_fn("Compiled package folder: ").strip()
+                    if not pkg_raw:
+                        raise ValueError("No compiled package folder provided.")
                     out_raw = input_fn("Output file to check: ").strip()
+                    if not out_raw:
+                        raise ValueError("No output file provided.")
                     rc, out, err = validate_output(Path(pkg_raw), Path(out_raw))
                     if out.strip():
                         print_fn(out.strip())
@@ -192,7 +197,7 @@ def run_wizard(
                     print_fn(f"Exit code: {rc}")
                 else:
                     print_fn("Enter 1-6 or q to quit.")
-            except (FileNotFoundError, ValueError, OSError) as exc:
+            except (FileNotFoundError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
                 print_fn(f"[ERROR] {exc}")
     except (EOFError, KeyboardInterrupt):
         print_fn("")

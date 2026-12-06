@@ -173,6 +173,7 @@ _ROLE_EMAIL_PREFIXES = frozenset(
         "sales",
         "noreply",
         "security",
+        "git",
     }
 )
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[a-z]{2,})\b")
@@ -439,7 +440,8 @@ def _scan_python_ast(script_path: Path, rel_label: str, source: str) -> list[Fin
             fn = node.func
             fn_name = ""
             mod_name = ""
-            if isinstance(fn, ast.Name):
+            is_bare_name = isinstance(fn, ast.Name)
+            if is_bare_name:
                 if fn.id in symbol_imports:
                     mod_name, fn_name = symbol_imports[fn.id]
                 else:
@@ -449,7 +451,9 @@ def _scan_python_ast(script_path: Path, rel_label: str, source: str) -> list[Fin
                 if isinstance(fn.value, ast.Name):
                     mod_name = module_aliases.get(fn.value.id, fn.value.id)
 
-            if mod_name in ("", "builtins") and fn_name in ("eval", "exec", "compile", "__import__"):
+            if (
+                mod_name == "builtins" or (mod_name == "" and is_bare_name)
+            ) and fn_name in ("eval", "exec", "compile", "__import__"):
                 findings.append(
                     Finding(
                         code="SEC_PY_EVAL_EXEC",
@@ -540,12 +544,18 @@ def _scan_python_ast(script_path: Path, rel_label: str, source: str) -> list[Fin
                 )
 
             if mod_name == "yaml" and fn_name in ("load", "unsafe_load"):
-                loader_safe = any(
-                    kw.arg == "Loader"
-                    and isinstance(kw.value, ast.Attribute)
-                    and "Safe" in kw.value.attr
-                    for kw in node.keywords
-                )
+                safe_loaders = frozenset({"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"})
+                loader_safe = False
+                if fn_name == "load":
+                    for kw in node.keywords:
+                        if kw.arg != "Loader":
+                            continue
+                        if isinstance(kw.value, ast.Attribute) and kw.value.attr in safe_loaders:
+                            loader_safe = True
+                        elif isinstance(kw.value, ast.Name):
+                            resolved_name = symbol_imports.get(kw.value.id, ("", kw.value.id))[1]
+                            if kw.value.id in safe_loaders or resolved_name in safe_loaders:
+                                loader_safe = True
                 if not loader_safe:
                     findings.append(
                         Finding(
@@ -688,6 +698,8 @@ def _scan_markdown_text(
             )
 
         for m in _EMAIL_RE.finditer(line):
+            if m.end() < len(line) and line[m.end()] == ":":
+                continue
             local, domain = m.group(1).lower(), m.group(2).lower()
             if domain in _GENERIC_OR_EXAMPLE_EMAILS or local in _ROLE_EMAIL_PREFIXES:
                 continue
@@ -817,9 +829,49 @@ def _scan_yaml_text(text: str, rel_label: str) -> list[Finding]:
     return findings
 
 
+def _scan_python_text(text: str, rel_label: str) -> list[Finding]:
+    """Scan Python source lines for Trojan Unicode and hardcoded secrets."""
+    findings: list[Finding] = []
+    for idx, line in enumerate(text.splitlines(), start=1):
+        check_line = line[1:] if idx == 1 and line.startswith("\ufeff") else line
+        if "\ufeff" in check_line or _TROJAN_CHARS_RE.search(check_line):
+            findings.append(
+                Finding(
+                    code="SEC_TROJAN_UNICODE",
+                    severity=Severity.CRITICAL,
+                    message="Hidden zero-width, bidi control, or Unicode tag character detected",
+                    line=idx,
+                    file=rel_label,
+                    remediation="Remove invisible Unicode control characters immediately.",
+                )
+            )
+        for pattern, secret_name in _SECRET_PATTERNS:
+            if pattern.search(line):
+                findings.append(
+                    Finding(
+                        code="SEC_HARDCODED_SECRET",
+                        severity=Severity.CRITICAL,
+                        message=f"Potential hardcoded credential ({secret_name})",
+                        line=idx,
+                        file=rel_label,
+                        remediation="Remove secrets from scripts and read from environment/secret manager.",
+                    )
+                )
+    return findings
+
+
 def audit_skill(path: Path) -> AuditReport:
     """Run static security audit across a skill file or package directory."""
-    skill_md, root, is_dir = resolve_skill_entry(path)
+    if path.is_dir() and (path / "SKILL.md").is_symlink():
+        skill_md = path / "SKILL.md"
+        try:
+            ensure_within_root(skill_md, path)
+            skill_md, root, is_dir = resolve_skill_entry(path)
+        except ValueError:
+            root = path
+            is_dir = True
+    else:
+        skill_md, root, is_dir = resolve_skill_entry(path)
     report = AuditReport(target=str(path))
 
     # Check symlink safety across the package tree first
@@ -913,6 +965,7 @@ def audit_skill(path: Path) -> AuditReport:
                 )
             )
         elif suffix == ".py":
+            report.findings.extend(_scan_python_text(content, rel_label=rel_label))
             report.findings.extend(_scan_python_ast(fpath, rel_label=rel_label, source=content))
         elif suffix == ".sh":
             report.findings.extend(_scan_shell_text(content, rel_label=rel_label))

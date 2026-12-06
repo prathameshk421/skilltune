@@ -80,9 +80,9 @@ def _strip_code_fences(text: str, keep_doc_fences: bool = True) -> str:
         toggled, fchar, flen, next_skip = _fence_step(line, fchar, flen, keep_doc_fences)
         if toggled:
             skip_fence = next_skip if fchar else False
+            out.append("")
             continue
-        if not skip_fence:
-            out.append(line)
+        out.append("" if skip_fence else line)
     return "\n".join(out)
 
 
@@ -97,7 +97,19 @@ def _check_forbidden_words(
     failures: list[str] = []
     if not words:
         return failures
-    compiled = [(w, re.compile(r"\b" + re.escape(w) + r"\b", re.IGNORECASE)) for w in words]
+    compiled = [
+        (
+            w,
+            re.compile(
+                (r"\b" if re.match(r"\w", w[0]) else "")
+                + re.escape(w)
+                + (r"\b" if re.match(r"\w", w[-1]) else ""),
+                re.IGNORECASE,
+            ),
+        )
+        for w in words
+        if w
+    ]
     fchar = ""
     flen = 0
     skip_fence = False
@@ -167,7 +179,11 @@ def _check_em_dashes(text: str, forbid: bool, max_allowed: int | None) -> list[s
                     f"FORBIDDEN_EM_DASH: Line {lineno} contains em dash '—' -> FIX: Replace '—' with a period, comma, or colon."
                 )
     elif max_allowed is not None:
-        count = no_code.count("—") + len(re.findall(r"(?<!-)---(?!-)", no_code))
+        count = 0
+        for line in no_code.splitlines():
+            if re.match(r"^\s*---+\s*$", line):
+                continue
+            count += line.count("—") + len(re.findall(r"(?<!-)---(?!-)", line))
         if count > max_allowed:
             failures.append(
                 f"EM_DASH_LIMIT: Found {count} em dashes (max {max_allowed}) -> FIX: Reduce em dashes to <= {max_allowed}."
@@ -285,7 +301,12 @@ def _check_json_contract(text: str) -> list[str]:
 
 
 def _check_draft_limits(
-    text: str, max_words: int | None, max_chars: int | None, max_sent_words: int | None
+    text: str,
+    max_words: int | None,
+    max_chars: int | None,
+    max_sent_words: int | None,
+    *,
+    enforce_chunk_max_chars: bool = True,
 ) -> list[str]:
     failures: list[str] = []
     sections = re.split(r"(?=^##\s+)|(?:^---+$)", text, flags=re.MULTILINE)
@@ -299,17 +320,36 @@ def _check_draft_limits(
             failures.append(
                 f"DRAFT_WORDS: Draft block {idx} has {len(words)} words (limit {max_words}) -> FIX: Trim block {idx} under {max_words} words."
             )
-        if max_chars and "connection note" in chunk.lower():
-            m_note = re.search(
-                r"connection note[^:\n]*:\s*(?:\n\s*)?([^\n]+)",
-                chunk,
-                re.IGNORECASE,
-            )
-            if m_note and len(m_note.group(1).strip().strip('"`')) > max_chars:
-                note_len = len(m_note.group(1).strip().strip('"`'))
-                failures.append(
-                    f"DRAFT_CHARS: Connection note in block {idx} is {note_len} chars (limit {max_chars}) -> FIX: Shorten note to <= {max_chars} chars."
+        if max_chars:
+            if "connection note" in chunk.lower():
+                m_note = re.search(
+                    r"connection note[^:\n]*:\s*(.+)",
+                    chunk,
+                    re.IGNORECASE | re.DOTALL,
                 )
+                if m_note:
+                    note_body = m_note.group(1).strip()
+                    note_lines: list[str] = []
+                    for nline in note_body.splitlines():
+                        stripped_nline = nline.strip()
+                        if note_lines and re.match(
+                            r"^(?:#{1,6}\s+|\*\*[A-Za-z][^*\n]{1,40}:\*\*|[A-Za-z][A-Za-z0-9 _-]{1,30}:\s)",
+                            stripped_nline,
+                        ):
+                            break
+                        note_lines.append(nline)
+                    note_text = "\n".join(note_lines).strip().strip('"`')
+                    note_len = len(note_text)
+                    if note_len > max_chars:
+                        failures.append(
+                            f"DRAFT_CHARS: Connection note in block {idx} is {note_len} chars (limit {max_chars}) -> FIX: Shorten note to <= {max_chars} chars."
+                        )
+            elif enforce_chunk_max_chars:
+                chunk_len = len(chunk)
+                if chunk_len > max_chars:
+                    failures.append(
+                        f"DRAFT_CHARS: Draft block {idx} is {chunk_len} chars (limit {max_chars}) -> FIX: Shorten block {idx} to <= {max_chars} chars."
+                    )
         if max_sent_words:
             for sent in re.split(r"(?<=[.!?])\s+", _strip_urls_for_lint(chunk)):
                 sw = re.findall(r"\S+", sent.strip())
@@ -406,9 +446,10 @@ def validate_text(
         failures.extend(
             _check_draft_limits(
                 structure_text,
-                override_max_words or SPEC.get("draft_max_words"),
-                override_max_chars or SPEC.get("draft_max_chars"),
+                override_max_words if override_max_words is not None else SPEC.get("draft_max_words"),
+                override_max_chars if override_max_chars is not None else SPEC.get("draft_max_chars"),
                 SPEC.get("draft_max_sentence_words"),
+                enforce_chunk_max_chars=override_max_chars is not None,
             )
         )
     elif override_max_words or SPEC.get("max_words"):

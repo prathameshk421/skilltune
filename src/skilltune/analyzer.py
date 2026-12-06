@@ -681,39 +681,27 @@ def _extract_decision_rules(sections: list[Section]) -> list[DecisionRule]:
     return rules
 
 
-def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> SkillIR:
-    """Parse and analyze a SKILL.md file or skill directory into SkillIR."""
-    skill_md, root, is_dir = resolve_skill_entry(source_path)
-    raw_text = safe_read_text(skill_md, root=root)
-    fm, body, body_start = parse_frontmatter(raw_text, fallback_name=root.name)
+def analyze_skill_text(
+    raw_text: str,
+    *,
+    source_path: Path,
+    profile: Profile = Profile.HYBRID_FSM,
+    fallback_name: str | None = None,
+    is_dir: bool = False,
+    scripts: list[str] | None = None,
+    existing_refs: list[str] | None = None,
+    skipped_runtime: list[str] | None = None,
+) -> SkillIR:
+    """Parse and analyze raw SKILL.md text into SkillIR without touching disk."""
+    fm, body, body_start = parse_frontmatter(
+        raw_text, fallback_name=fallback_name or source_path.name or "skill"
+    )
     sections = parse_markdown(body, start_line=body_start)
     flat = _flatten_sections(sections)
 
-    scripts: list[str] = []
-    existing_refs: list[str] = []
-    skipped_runtime: list[str] = []
-
-    if is_dir:
-        for item in sorted(root.rglob("*")):
-            if not item.is_file():
-                continue
-            rel = item.relative_to(root)
-            if rel.name == "SKILL.md" and len(rel.parts) == 1:
-                continue
-            if item.is_symlink():
-                try:
-                    ensure_within_root(item, root)
-                except ValueError:
-                    continue
-            if is_runtime_or_sensitive_file(rel):
-                skipped_runtime.append(rel.as_posix())
-                continue
-            if rel.parts[0] == "scripts":
-                scripts.append(rel.as_posix())
-            elif rel.parts[0] == "references" or (len(rel.parts) == 1 and item.suffix.lower() == ".md"):
-                existing_refs.append(rel.as_posix())
-    else:
-        scripts = extract_script_invocations(body)
+    resolved_scripts = list(scripts) if scripts is not None else extract_script_invocations(body)
+    resolved_refs = list(existing_refs) if existing_refs is not None else []
+    resolved_skipped = list(skipped_runtime) if skipped_runtime is not None else []
 
     # Identify untrusted input surfaces actually named in the skill source
     untrusted_surfaces = detect_untrusted_surfaces(body)
@@ -845,13 +833,55 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
         output_template=joined_templates,
         output_rules=_dedup_preserve(output_rules)[:14],
         verification_rules=ver_rules,
-        scripts=scripts,
-        existing_references=existing_refs,
-        skipped_runtime_files=skipped_runtime,
+        scripts=resolved_scripts,
+        existing_references=resolved_refs,
+        skipped_runtime_files=resolved_skipped,
         raw_tokens=estimate_tokens(raw_text),
         instruction_count=count_instructions(raw_text),
         profile=profile,
         sections=sections,
         overview_text=overview_text,
         raw_text=raw_text,
+    )
+
+
+def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> SkillIR:
+    """Parse and analyze a SKILL.md file or skill directory into SkillIR."""
+    skill_md, root, is_dir = resolve_skill_entry(source_path)
+    raw_text = safe_read_text(skill_md, root=root)
+
+    scripts: list[str] | None = None
+    existing_refs: list[str] = []
+    skipped_runtime: list[str] = []
+
+    if is_dir:
+        scripts = []
+        for item in sorted(root.rglob("*")):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(root)
+            if rel.name == "SKILL.md" and len(rel.parts) == 1:
+                continue
+            if item.is_symlink():
+                try:
+                    ensure_within_root(item, root)
+                except ValueError:
+                    continue
+            if is_runtime_or_sensitive_file(rel):
+                skipped_runtime.append(rel.as_posix())
+                continue
+            if rel.parts[0] == "scripts":
+                scripts.append(rel.as_posix())
+            elif rel.parts[0] == "references" or (len(rel.parts) == 1 and item.suffix.lower() == ".md"):
+                existing_refs.append(rel.as_posix())
+
+    return analyze_skill_text(
+        raw_text,
+        source_path=source_path,
+        profile=profile,
+        fallback_name=root.name,
+        is_dir=is_dir,
+        scripts=scripts,
+        existing_refs=existing_refs,
+        skipped_runtime=skipped_runtime,
     )
