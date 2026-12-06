@@ -18,6 +18,7 @@ from skilltune.parser import (
 )
 from skilltune.security import (
     ensure_within_root,
+    has_untrusted_surface,
     is_runtime_or_sensitive_file,
     resolve_skill_entry,
     safe_read_text,
@@ -25,10 +26,6 @@ from skilltune.security import (
 from skilltune.tokens import count_instructions, estimate_tokens
 
 _MERMAID_FENCE_RE = re.compile(r"```mermaid\s*\n(.*?)\n```", re.DOTALL)
-_UNTRUSTED_HINT_RE = re.compile(
-    r"\b(?:untrusted|incidents?|commit|resume|job\s+description|job\s+board|reddit|glassdoor|notes?)\b",
-    re.IGNORECASE,
-)
 
 
 _KNOWN_SKILLS_PREFIX_RE = re.compile(
@@ -79,7 +76,7 @@ def _path_exists_in_skill_or_repo(target: str, root: Path) -> bool:
             pass
 
     # 4. Known skills-directory prefix (e.g. .claude/skills/<name>/scripts/find.py)
-    m_pref = _KNOWN_SKILLS_PREFIX_RE.match(target.lstrip("./"))
+    m_pref = _KNOWN_SKILLS_PREFIX_RE.match(re.sub(r"^(?:\./)+", "", target))
     if m_pref:
         skill_dir_name, inner_rel = m_pref.group(1), m_pref.group(2)
         if skill_dir_name == root.name and (root / inner_rel).exists():
@@ -225,7 +222,7 @@ def lint_skill_text(
     for xb in xml_blocks:
         xml_by_tag.setdefault(xb.tag, []).append(xb)
 
-    if _UNTRUSTED_HINT_RE.search(body) and not find_security_boundary_ranges(
+    if has_untrusted_surface(body) and not find_security_boundary_ranges(
         body, xml_blocks=xml_blocks, start_line=body_start
     ):
         findings.append(
@@ -397,7 +394,7 @@ def lint_skill_text(
                         code="LINT_BROKEN_LINK",
                         severity=Severity.HIGH,
                         message=f"Linked package file does not exist: '{target}'",
-                        line=lineno,
+                        line=body_start + lineno - 1,
                         file="SKILL.md",
                         remediation="Fix the relative link or include the referenced file in the package.",
                     )

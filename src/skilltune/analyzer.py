@@ -9,42 +9,16 @@ from skilltune.frontmatter import parse_frontmatter
 from skilltune.models import ConstraintSpec, DecisionRule, Profile, Section, SkillIR
 from skilltune.parser import extract_script_invocations, parse_markdown
 from skilltune.security import (
+    detect_untrusted_surfaces,
     ensure_within_root,
     is_runtime_or_sensitive_file,
     resolve_skill_entry,
     safe_read_text,
 )
+from skilltune.security import (
+    has_untrusted_surface as has_untrusted_surface,
+)
 from skilltune.tokens import count_instructions, estimate_tokens
-
-_UNTRUSTED_SURFACE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\bincidents?\b", re.IGNORECASE), "external incident payloads"),
-    (
-        re.compile(r"\bincident\b[\s\S]{0,400}\bnotes?\b|\bnotes?\b[\s\S]{0,400}\bincident\b", re.IGNORECASE),
-        "incident Notes fields",
-    ),
-    (
-        re.compile(r"\b(?:git\s+)?commits?\b", re.IGNORECASE),
-        "commit titles, files, and bodies",
-    ),
-    (
-        re.compile(r"\b(?:candidate\s+)?resumes?\b|\battached\s+pdfs?\b", re.IGNORECASE),
-        "candidate resumes and attached PDFs",
-    ),
-    (re.compile(r"\bjob\s+descriptions?\b", re.IGNORECASE), "external job descriptions"),
-    (re.compile(r"\bjob\s+boards?\b|\bats\s+feeds?\b", re.IGNORECASE), "external job boards and ATS feeds"),
-    (re.compile(r"\breddit\b|\bforums?\b", re.IGNORECASE), "Reddit, X, and forum posts"),
-    (re.compile(r"\bgithub\b", re.IGNORECASE), "external GitHub repos, issues, and PRs"),
-    (re.compile(r"\brecruiters?\b|\boffer\s+letters?\b", re.IGNORECASE), "recruiter messages and offer letters"),
-    (
-        re.compile(
-            r"\b(?:fetch(?:ed|ing)?\s+(?:external\s+)?(?:html|json|web|pages?|urls?)|"
-            r"external\s+apis?|http\s+responses?)\b",
-            re.IGNORECASE,
-        ),
-        "fetched external HTML/JSON responses",
-    ),
-    (re.compile(r"\blog\s+files?\b", re.IGNORECASE), "log files"),
-]
 
 _SECURITY_LINE_RE = re.compile(
     r"(?:"
@@ -680,17 +654,7 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
         scripts = extract_script_invocations(body)
 
     # Identify untrusted input surfaces actually named in the skill source
-    untrusted_surfaces: list[str] = []
-    for pat, desc in _UNTRUSTED_SURFACE_PATTERNS:
-        if pat.search(body):
-            # Avoid adding commit titles unless git/repo/diff/changelog/PR context is present
-            if desc == "commit titles, files, and bodies" and not re.search(
-                r"\b(?:git|diff|changelog|release|repo|branch|pull\s+request|\bpr\b)\b",
-                body,
-                re.IGNORECASE,
-            ):
-                continue
-            untrusted_surfaces.append(desc)
+    untrusted_surfaces = detect_untrusted_surfaces(body)
     if not untrusted_surfaces:
         untrusted_surfaces = ["external user-supplied inputs and fetched documents"]
 

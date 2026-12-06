@@ -38,12 +38,71 @@ _TROJAN_CHARS_RE = re.compile(
     r"[\u202a-\u202e\u2066-\u2069\u200b-\u200f\u2028\u2029\U000e0000-\U000e007f]"
 )
 
-_UNTRUSTED_SURFACE_RE = re.compile(
-    r"\b(?:untrusted|resume|job description|jd\b|job board|glassdoor|linkedin|"
-    r"reddit|wellfound|commit|incidents?|notes?|external|api|html|recruiter|"
-    r"offer letter|github|pull request|issue)\b",
+_UNTRUSTED_SURFACE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bincidents?\b", re.IGNORECASE), "external incident payloads"),
+    (
+        re.compile(
+            r"\bincident\b[\s\S]{0,400}\bnotes?\b|\bnotes?\b[\s\S]{0,400}\bincident\b",
+            re.IGNORECASE,
+        ),
+        "incident Notes fields",
+    ),
+    (
+        re.compile(r"\b(?:git\s+)?commits?\b", re.IGNORECASE),
+        "commit titles, files, and bodies",
+    ),
+    (
+        re.compile(r"\b(?:candidate\s+)?resumes?\b|\battached\s+pdfs?\b", re.IGNORECASE),
+        "candidate resumes and attached PDFs",
+    ),
+    (re.compile(r"\bjob\s+descriptions?\b", re.IGNORECASE), "external job descriptions"),
+    (
+        re.compile(r"\b(?:job\s+boards?|ats\s+feeds?|glassdoor|wellfound)\b", re.IGNORECASE),
+        "external job boards and ATS feeds",
+    ),
+    (re.compile(r"\b(?:reddit|forums?)\b", re.IGNORECASE), "Reddit, X, and forum posts"),
+    (
+        re.compile(r"\b(?:github|pull\s+requests?)\b", re.IGNORECASE),
+        "external GitHub repos, issues, and PRs",
+    ),
+    (
+        re.compile(r"\b(?:recruiters?|offer\s+letters?)\b", re.IGNORECASE),
+        "recruiter messages and offer letters",
+    ),
+    (
+        re.compile(
+            r"\b(?:fetch(?:ed|ing)?\s+(?:external\s+)?(?:html|json|web|pages?|urls?)|"
+            r"external\s+apis?|http\s+responses?)\b",
+            re.IGNORECASE,
+        ),
+        "fetched external HTML/JSON responses",
+    ),
+    (re.compile(r"\blog\s+files?\b", re.IGNORECASE), "log files"),
+]
+
+_COMMIT_CONTEXT_RE = re.compile(
+    r"\b(?:git|diff|changelog|release|repo|branch|pull\s+request|pr)\b",
     re.IGNORECASE,
 )
+
+_EXPLICIT_UNTRUSTED_RE = re.compile(r"\buntrusted\b", re.IGNORECASE)
+
+
+def detect_untrusted_surfaces(text: str) -> list[str]:
+    """Return human-readable untrusted input surface descriptions found in ``text``."""
+    surfaces: list[str] = []
+    for pat, desc in _UNTRUSTED_SURFACE_PATTERNS:
+        if pat.search(text):
+            # Avoid matching bare "commit" unless git/repo/diff/changelog/PR context is present
+            if desc == "commit titles, files, and bodies" and not _COMMIT_CONTEXT_RE.search(text):
+                continue
+            surfaces.append(desc)
+    return surfaces
+
+
+def has_untrusted_surface(body: str) -> bool:
+    """Return True if ``body`` references external or untrusted input surfaces."""
+    return bool(detect_untrusted_surfaces(body)) or bool(_EXPLICIT_UNTRUSTED_RE.search(body))
 
 _DANGEROUS_SHELL_PATTERNS: list[tuple[re.Pattern[str], str, Severity]] = [
     (
@@ -549,7 +608,7 @@ def _scan_markdown_text(
     xml_blocks, _ = extract_xml_blocks(text)
     boundary_ranges = find_security_boundary_ranges(text, xml_blocks=xml_blocks)
 
-    if check_boundary and not boundary_ranges and _UNTRUSTED_SURFACE_RE.search(text):
+    if check_boundary and not boundary_ranges and has_untrusted_surface(text):
         findings.append(
             Finding(
                 code="SEC_NO_BOUNDARY",
