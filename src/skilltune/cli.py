@@ -130,7 +130,8 @@ def _print_single_compile(res: CompileResult) -> None:
         print(f"  Skipped PII:  {', '.join(res.skipped_runtime_files)}")
     if res.banned_words:
         print(f"  Banned words: {', '.join(res.banned_words)}")
-    print(f"  Validator:    {res.validator_path}")
+    if res.validator_path:
+        print(f"  Validator:    {res.validator_path}")
     if res.lint_report:
         print(
             f"  Lint:         {res.lint_report.error_count} errors, "
@@ -141,7 +142,7 @@ def _print_single_compile(res: CompileResult) -> None:
             f"  Security:     {res.audit_report.critical_count} critical, "
             f"{res.audit_report.high_count} high, {len(res.audit_report.findings)} total"
         )
-    if not res.dry_run:
+    if not res.dry_run and res.validator_path:
         print(f"  Next:         skilltune validate {res.dest} <output_file>")
 
 

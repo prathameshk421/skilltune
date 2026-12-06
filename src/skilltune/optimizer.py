@@ -329,11 +329,21 @@ def optimize_ir(
 
     offloaded_sections = {r.source_section for r in offloads}
 
+    has_gate = (
+        ir.constraints.has_active_checks()
+        or bool(ir.constraints.existing_validators)
+        or bool(ir.verification_rules)
+    )
+    has_local_state = bool(ir.skipped_runtime_files) or bool(
+        re.search(r"\b(?:profile\.md|history\.md|state/)\b", ir.raw_text, re.IGNORECASE)
+    )
     ir.fsm = synthesize_fsm(
         ir.sections,
         ir.decision_rules,
-        has_verification_gate=True,
+        has_verification_gate=has_gate,
         offloaded_sections=offloaded_sections,
+        has_local_state=has_local_state,
+        untrusted_surfaces=ir.untrusted_surfaces,
     )
 
     for node in ir.fsm.nodes:

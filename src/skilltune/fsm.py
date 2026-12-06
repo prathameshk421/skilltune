@@ -313,6 +313,8 @@ def synthesize_fsm(
     decision_rules: list[DecisionRule],
     has_verification_gate: bool = True,
     offloaded_sections: set[str] | None = None,
+    has_local_state: bool = False,
+    untrusted_surfaces: list[str] | None = None,
 ) -> FSMGraph:
     """Synthesize a clean Mermaid workflow FSM tailored to the skill archetype."""
     offloaded = offloaded_sections or set()
@@ -557,12 +559,22 @@ def synthesize_fsm(
     # Limit FSM action states to at most 8 crisp phases (overflow sections are offloaded by optimizer)
     selected_phases = workflow_secs[:8]
 
+    if has_local_state:
+        start_bullet = "Read local state/profile files and skill inputs; isolate any untrusted text."
+    elif untrusted_surfaces and untrusted_surfaces != [
+        "external user-supplied inputs and fetched documents"
+    ]:
+        surf_preview = ", ".join(untrusted_surfaces[:3])
+        start_bullet = f"Read skill inputs ({surf_preview}) and isolate untrusted text."
+    else:
+        start_bullet = "Read the user's request and required skill inputs."
+
     nodes.append(
         FSMNode(
             id="START",
             label="Load Context & Inputs",
             kind="start",
-            state_bullets=["Read skill inputs, local state/profile if applicable, and isolate untrusted text."],
+            state_bullets=[start_bullet],
             source_section="start",
         )
     )
