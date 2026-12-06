@@ -153,15 +153,28 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     auto_force = args.force or (args.output is None and is_prior_skilltune_output(out_root))
 
     if is_multi_skill_dir(args.source):
-        if (
-            not args.dry_run
-            and out_root.exists()
-            and not auto_force
-            and any(out_root.iterdir())
-        ):
-            raise ValueError(
-                f"Output directory '{out_root}' is not empty (pass --force to overwrite)"
-            )
+        if not args.dry_run:
+            src_resolved = args.source.resolve()
+            out_resolved = out_root.resolve()
+            if out_resolved == src_resolved:
+                raise ValueError(
+                    "Refusing in-place compilation: output directory matches source directory"
+                )
+            if out_resolved.is_relative_to(src_resolved):
+                raise ValueError(
+                    "Refusing compilation: output directory cannot be inside source directory"
+                )
+            if src_resolved.is_relative_to(out_resolved):
+                raise ValueError(
+                    "Refusing compilation: source directory cannot be inside output directory"
+                )
+            if out_root.exists():
+                if not out_root.is_dir():
+                    raise ValueError(f"Output path exists and is not a directory: {out_root}")
+                if not auto_force and any(out_root.iterdir()):
+                    raise ValueError(
+                        f"Output directory '{out_root}' is not empty (pass --force to overwrite)"
+                    )
         children = discover_skills(args.source)
         results: list[CompileResult] = []
         for child in children:

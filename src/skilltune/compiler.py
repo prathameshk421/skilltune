@@ -7,7 +7,7 @@ import re
 import shutil
 from pathlib import Path
 
-from skilltune.analyzer import analyze_skill
+from skilltune.analyzer import analyze_skill, analyze_skill_text
 from skilltune.emitter import emit_skill_md
 from skilltune.frontmatter import parse_frontmatter
 from skilltune.linter import lint_skill, lint_skill_text
@@ -125,14 +125,25 @@ def compute_content_coverage(orig_text: str, compiled_corpus: str) -> tuple[floa
 def _load_compiled_corpus(comp_ir: SkillIR) -> str:
     comp_corpus = comp_ir.raw_text
     comp_root = comp_ir.source_path if comp_ir.source_path.is_dir() else comp_ir.source_path.parent
-    refs_dir = comp_root / "references"
-    if refs_dir.is_dir():
-        for rf in sorted(refs_dir.glob("*.md")):
-            comp_corpus += "\n" + safe_read_text(rf, root=comp_root)
+    if comp_ir.is_directory or comp_ir.source_path.name == "SKILL.md":
+        for dirname in sorted(_COMPANION_ASSET_DIRS):
+            asset_dir = comp_root / dirname
+            if asset_dir.is_dir():
+                for rf in sorted(asset_dir.rglob("*.md")):
+                    if not rf.is_file():
+                        continue
+                    rel = rf.relative_to(comp_root)
+                    if is_runtime_or_sensitive_file(rel):
+                        continue
+                    comp_corpus += "\n" + safe_read_text(rf, root=comp_root)
     return comp_corpus
 
 
-def _compute_constraint_preservation(orig_ir: SkillIR, comp_ir: SkillIR) -> tuple[float, list[str]]:
+def _compute_constraint_preservation(
+    orig_ir: SkillIR,
+    comp_ir: SkillIR,
+    comp_corpus: str | None = None,
+) -> tuple[float, list[str]]:
     """Measure % of deterministic constraints and referenced scripts retained in compiled skill."""
     orig = orig_ir.constraints
     comp = comp_ir.constraints
@@ -177,17 +188,12 @@ def _compute_constraint_preservation(orig_ir: SkillIR, comp_ir: SkillIR) -> tupl
     if orig.draft_max_chars:
         checks.append((f"draft_max_chars:{orig.draft_max_chars}", comp.draft_max_chars == orig.draft_max_chars))
 
-    # Also verify script invocations in SKILL.md survived into compiled SKILL.md or references/
-    comp_corpus = comp_ir.raw_text
-    comp_root = comp_ir.source_path if comp_ir.source_path.is_dir() else comp_ir.source_path.parent
-    refs_dir = comp_root / "references"
-    if refs_dir.is_dir():
-        for rf in sorted(refs_dir.glob("*.md")):
-            comp_corpus += "\n" + safe_read_text(rf, root=comp_root)
+    # Also verify script invocations in SKILL.md survived into compiled SKILL.md or companion docs
+    corpus = comp_corpus if comp_corpus is not None else _load_compiled_corpus(comp_ir)
 
     for inv in extract_script_invocations(orig_ir.raw_text):
         script_name = Path(inv).name
-        checks.append((f"script_ref:{script_name}", script_name in comp_corpus))
+        checks.append((f"script_ref:{script_name}", script_name in corpus))
 
     if not checks:
         return 100.0, []
@@ -354,6 +360,39 @@ def compile_skill(
         comp_tokens = estimate_tokens(compiled_md)
         reduction = round(100.0 * (orig_tokens - comp_tokens) / orig_tokens, 1) if orig_tokens else 0.0
         orig_audit = audit_skill(source)
+
+        dry_corpus_parts = [compiled_md]
+        for ref in ir.offloaded_references:
+            dry_corpus_parts.append(ref.content)
+        if is_dir:
+            for item in sorted(src_root.rglob("*.md")):
+                rel = item.relative_to(src_root)
+                if rel.name == "SKILL.md" and len(rel.parts) == 1:
+                    continue
+                if is_runtime_or_sensitive_file(rel):
+                    continue
+                if item.is_symlink():
+                    try:
+                        ensure_within_root(item, src_root)
+                    except ValueError:
+                        continue
+                if not item.is_file():
+                    continue
+                if rel.parts[0] in _COMPANION_ASSET_DIRS or len(rel.parts) == 1:
+                    dry_corpus_parts.append(safe_read_text(item, root=src_root))
+        dry_corpus = "\n".join(dry_corpus_parts)
+
+        dry_comp_ir = analyze_skill_text(
+            compiled_md,
+            source_path=dest,
+            profile=profile,
+            fallback_name=dest.name or ir.frontmatter.name,
+        )
+        preserved_pct, missing = _compute_constraint_preservation(
+            ir, dry_comp_ir, comp_corpus=dry_corpus
+        )
+        coverage_pct, uncovered_lines = compute_content_coverage(ir.raw_text, dry_corpus)
+
         dry_diff = DiffReport(
             orig_path=str(source),
             compiled_path=str(dest),
@@ -370,9 +409,25 @@ def compile_skill(
             compiled_lint_warnings=dry_lint.warning_count,
             orig_security_findings=len(orig_audit.findings),
             compiled_security_findings=0,
-            constraints_preserved_pct=100.0,
-            missing_constraints=[],
+            constraints_preserved_pct=preserved_pct,
+            missing_constraints=missing,
+            content_coverage_pct=coverage_pct,
+            uncovered_lines=uncovered_lines,
         )
+        if dry_diff.uncovered_lines:
+            sample = "; ".join(dry_diff.uncovered_lines[:3])
+            dry_lint.findings.append(
+                Finding(
+                    code="COMPILE_CONTENT_DROPPED",
+                    severity=Severity.MEDIUM,
+                    message=(
+                        f"{len(dry_diff.uncovered_lines)} source line(s) not matched in compiled "
+                        f"output ({dry_diff.content_coverage_pct:.1f}% coverage): {sample}"
+                    ),
+                    file="SKILL.md",
+                    remediation="Review uncovered lines or adjust offload thresholds so no rules are lost.",
+                )
+            )
         return CompileResult(
             source=str(source),
             dest=str(dest),
