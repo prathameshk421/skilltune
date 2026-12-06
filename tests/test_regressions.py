@@ -626,3 +626,49 @@ def test_content_coverage_detects_dropped_lines() -> None:
     pct, uncovered = compute_content_coverage(orig, compiled)
     assert pct == 50.0
     assert any("GitHub API with curl" in line for line in uncovered)
+
+
+def test_state_headings_and_lettered_bullets_never_truncate_mid_word(tmp_path: Path) -> None:
+    """Regression test for issue #2: no mid-word '...' headings and no '- **A.' bullet truncation."""
+    src = tmp_path / "heading-skill"
+    src.mkdir()
+    long_source_list = (
+        "**A. Primary open-source registries and curated company lists.** "
+        "Search GitHub, Y Combinator directory, and verified startup boards for active hiring signals "
+        "with recent engineering commits, clear ownership, and transparent maintainer responsiveness "
+        "across multiple ecosystems and regions before shortlisting."
+    )
+    desc_line = (
+        "Discover and vet engineering opportunities. "
+        "Use when the user asks to find roles. Not for freelance gigs (use other-skill)."
+    )
+    (src / "SKILL.md").write_text(
+        f"""---
+name: heading-skill
+description: {desc_line}
+---
+
+# Heading Skill
+
+## Step 0: Know the user (do this before searching)
+- Ask for target stack and location.
+
+## Scam check (required for every company before it's shown)
+- Verify domain registration and active product.
+
+## Sources
+- {long_source_list}
+""",
+        encoding="utf-8",
+    )
+
+    dest = tmp_path / "out"
+    compile_skill(src, dest, profile=Profile.SMALL_MODEL, output_format=OutputFormat.MARKDOWN)
+    compiled = (dest / "SKILL.md").read_text(encoding="utf-8")
+
+    assert "befo..." not in compiled
+    assert "comp..." not in compiled
+    assert "### 2. Step 0: Know the user" in compiled
+    assert "### 3. Scam check" in compiled
+    assert "- **A.\n" not in compiled
+    assert "**A. Primary open-source registries" in compiled
