@@ -83,17 +83,19 @@ def _tighten_bullet(text: str, max_chars: int = 230, *, keep_trailing_colon: boo
     if len(cleaned) <= limit:
         return cleaned
     raw_parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
-    # Merge numbered section/list prefixes like "**1." or "4." with the following clause
+    # Merge numbered/lettered prefixes ("**1.", "**A.", "4.") and unbalanced bold spans with the next clause
     sentences: list[str] = []
     idx = 0
     while idx < len(raw_parts):
         part = raw_parts[idx]
-        if re.search(r"(?:^|\*\*|\s)\d+\.$", part) and idx + 1 < len(raw_parts):
-            sentences.append(f"{part} {raw_parts[idx + 1]}")
-            idx += 2
-        else:
-            sentences.append(part)
+        while idx + 1 < len(raw_parts) and (
+            re.search(r"(?:^|\*\*|\s)(?:\d+|[A-Za-z])\.$", part)
+            or part.count("**") % 2 == 1
+        ):
             idx += 1
+            part = f"{part} {raw_parts[idx]}"
+        sentences.append(part)
+        idx += 1
     acc: list[str] = []
     for sent in sentences:
         candidate = " ".join([*acc, sent])

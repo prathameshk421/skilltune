@@ -67,3 +67,29 @@ def test_render_frontmatter_round_trip() -> None:
     fm2, _, _ = parse_frontmatter(rendered + "\nBody\n")
     assert fm2.name == "test-skill"
     assert fm2.description == "Check: foo #bar"
+
+
+def test_compress_description_never_truncates_mid_sentence_or_loses_not_for() -> None:
+    """Regression test for issue #2: preserve whole sentences, Use when, and Not for clauses."""
+    desc = (
+        "Automate local job-search tracking and application prep using jev (github.com/example/jev, MIT), "
+        "and sends only what the user approves. Handles board scraping, deduplication, and resume checks "
+        "across multiple sources. Use when the user asks to track applications, vet a listing, or set jev up. "
+        "Not for cold email or founder outreach (use ai-internship-hunt)."
+    )
+    short = compress_description(desc, max_tokens=55)
+    assert short.endswith((".", "!", "?"))
+    assert not short.endswith("Not.")
+    assert "Use when the user asks to track applications, vet a listing, or set jev up." in short
+    assert "Not for cold email or founder outreach (use ai-internship-hunt)." in short
+    assert "and sends only what the user approves." in short
+
+
+def test_compress_description_keeps_role_specific_resumes_intact() -> None:
+    desc = (
+        "Tailor and audit technical resumes cleanly. "
+        "Use when the user asks to review, tighten, or create role-specific resumes."
+    )
+    short = compress_description(desc, max_tokens=20)
+    assert "create role-specific resumes." in short
+    assert not short.endswith("role-specific.")

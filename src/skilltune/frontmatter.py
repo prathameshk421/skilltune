@@ -225,8 +225,37 @@ def parse_frontmatter(text: str, fallback_name: str = "skill") -> tuple[Frontmat
     )
 
 
+_PROTECTED_SENTENCE_RE = re.compile(
+    r"^(?:(?:Use|Trigger|Invoke|Run)\s+(?:whenever|when|for|if)\b|(?:Not|Do\s+not\s+use|Don't\s+use)\s+for\b)",
+    re.IGNORECASE,
+)
+
+
+def _strip_parentheticals(text: str, *, keep_skill_refs: bool = False) -> str:
+    """Remove parenthetical asides cleanly without breaking sentence grammar."""
+    if keep_skill_refs:
+        out = re.sub(r"\s*\((?!use\s+[a-z0-9_-]+\b)[^)]*\)", "", text, flags=re.IGNORECASE)
+    else:
+        out = re.sub(r"\s*\([^)]*\)", "", text)
+    out = re.sub(r"\s+([.,;!?])", r"\1", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Split text into complete sentences without breaking inside parentheticals."""
+    # Split on sentence-ending punctuation followed by whitespace + capital letter or quote
+    parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z\"'`(])", text) if s.strip()]
+    return parts if parts else ([text.strip()] if text.strip() else [])
+
+
 def compress_description(desc: str, max_tokens: int = 80) -> str:
-    """Compress a skill description while preserving core action + trigger clause."""
+    """Compress a skill description using whole sentences while preserving trigger and scope clauses.
+
+    Never truncates mid-sentence or drops protected ``Use when/whenever ...`` or ``Not for ...``
+    clauses. If keeping the lead sentence and all protected clauses still exceeds ``max_tokens``,
+    returns the intact whole-sentence text so the linter can emit a bloat warning instead of
+    emitting broken grammar.
+    """
     cleaned = re.sub(r"\s+", " ", (desc or "").strip())
     if not cleaned:
         return "Execute this structured workflow skill."
@@ -234,91 +263,57 @@ def compress_description(desc: str, max_tokens: int = 80) -> str:
     if estimate_tokens(cleaned) <= max_tokens:
         return cleaned
 
-    trigger_match = _TRIGGER_CLAUSE_RE.search(cleaned)
-    trigger = ""
-    core = cleaned
-    if trigger_match:
-        trigger = trigger_match.group(1).strip()
-        core = cleaned[: trigger_match.start()].strip()
-
-    # Shorten core to first concise sentence or clause
-    core_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", core) if s.strip()]
-    core_lead = core_sentences[0] if core_sentences else core
-    # Remove parenthetical lists inside core lead when compressing
-    core_lead = re.sub(r"\s*\([^)]{25,}\)", "", core_lead).strip()
-    core_lead = re.sub(r"\s+", " ", core_lead).rstrip(".,;:")
-    if core_lead and re.search(r"[A-Za-z0-9]", core_lead):
-        core_lead += "."
-    else:
-        core_lead = ""
-
-    _TRAILING_STOP_WORDS = frozenset(
-        {
-            "a",
-            "an",
-            "the",
-            "and",
-            "or",
-            "but",
-            "if",
-            "whether",
-            "for",
-            "of",
-            "to",
-            "in",
-            "on",
-            "with",
-            "by",
-            "from",
-            "as",
-            "that",
-            "which",
-            "who",
-            "where",
-            "when",
-            "whenever",
-        }
-    )
-
-    def _fit_words(text: str, budget: int) -> str:
-        words = text.split()
-        while words and estimate_tokens(" ".join(words)) > budget:
-            words.pop()
-        # Trim back across dangling connectors/articles or unclosed parens
-        while len(words) > 3:
-            last = words[-1].rstrip(",;:-/").lower()
-            if last in _TRAILING_STOP_WORDS or words[-1].endswith(("(", "/", "-")):
-                words.pop()
-            else:
-                break
-        if not words:
-            return ""
-        out = " ".join(words).rstrip(",;:-/")
-        if out.count("(") > out.count(")"):
-            out = out.rsplit("(", 1)[0].rstrip(",;:-/ ")
-        # Drop dangling incomplete trailing clause like ", or asks whether a company"
-        if "," in out and len(out.rsplit(",", 1)[-1].split()) <= 5 and re.search(
-            r",\s*(?:or\s+)?(?:asks|whether|wants|if)\b", out, re.IGNORECASE
-        ):
-            out = out.rsplit(",", 1)[0].strip()
-        if not out.endswith((".", "!", "?")):
-            out += "."
-        return out
-
-    if trigger and core_lead:
-        trigger_budget = max(18, int(max_tokens * 0.45))
-        core_budget = max(16, max_tokens - trigger_budget)
-        short_core = _fit_words(core_lead, core_budget)
-        short_trigger = _fit_words(trigger, trigger_budget)
-        combined = f"{short_core} {short_trigger}".strip()
-        if estimate_tokens(combined) <= max_tokens:
+    sentences = _split_sentences(cleaned)
+    if len(sentences) == 1:
+        # Try removing parenthetical asides first
+        no_parens = _strip_parentheticals(sentences[0], keep_skill_refs=True)
+        if no_parens and estimate_tokens(no_parens) <= max_tokens:
+            return no_parens
+        # If there is an inline trigger clause inside a single sentence, keep lead + trigger intact
+        trigger_match = _TRIGGER_CLAUSE_RE.search(no_parens or cleaned)
+        if trigger_match and trigger_match.start() > 0:
+            lead = (no_parens or cleaned)[: trigger_match.start()].strip()
+            trig = trigger_match.group(1).strip()
+            if lead and not lead.endswith((".", "!", "?")):
+                lead = lead.rstrip(",;:") + "."
+            combined = f"{lead} {trig}".strip()
             return combined
-        return _fit_words(combined, max_tokens)
+        return no_parens or cleaned
 
-    if trigger:
-        return _fit_words(trigger, max_tokens)
+    protected_indices = {
+        idx for idx, s in enumerate(sentences) if _PROTECTED_SENTENCE_RE.match(s)
+    }
 
-    return _fit_words(core_lead, max_tokens)
+    # Step 1: Strip parenthetical asides from non-protected sentences first
+    step1 = [
+        s if idx in protected_indices else _strip_parentheticals(s)
+        for idx, s in enumerate(sentences)
+    ]
+    step1_text = " ".join(s for s in step1 if s)
+    if estimate_tokens(step1_text) <= max_tokens:
+        return step1_text
+
+    # Step 2: Keep first non-protected lead sentence + all protected trigger/Not-for sentences
+    lead_idx = next((idx for idx in range(len(sentences)) if idx not in protected_indices), None)
+    kept_indices = sorted(protected_indices | ({lead_idx} if lead_idx is not None else set()))
+    step2 = [step1[idx] for idx in kept_indices if step1[idx]]
+    step2_text = " ".join(step2)
+    if estimate_tokens(step2_text) <= max_tokens:
+        return step2_text
+
+    # Step 3: Strip non-skill-reference parentheticals from protected sentences too
+    step3 = [
+        _strip_parentheticals(step1[idx], keep_skill_refs=True)
+        for idx in kept_indices
+        if step1[idx]
+    ]
+    step3_text = " ".join(s for s in step3 if s)
+    if estimate_tokens(step3_text) <= max_tokens:
+        return step3_text
+
+    # Step 4: Cannot fit budget without cutting a protected clause or mid-sentence;
+    # keep the clean whole-sentence result intact so the linter warns instead of corrupting it.
+    return step3_text or step2_text or cleaned
 
 
 def _format_yaml_scalar(value: Any) -> str:

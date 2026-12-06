@@ -26,7 +26,7 @@ _NODE_ONLY_RE = re.compile(
 
 
 def sanitize_mermaid_label(text: str, max_len: int = 44) -> str:
-    """Clean a node or edge label so Mermaid flowchart syntax never breaks."""
+    """Clean a node or edge label so Mermaid flowchart syntax never breaks or splits words."""
     cleaned = re.sub(r"\s+", " ", text or "").strip()
     # Replace characters that break Mermaid delimiters or quotes
     cleaned = (
@@ -41,7 +41,33 @@ def sanitize_mermaid_label(text: str, max_len: int = 44) -> str:
         .replace("`", "")
     )
     if len(cleaned) > max_len:
-        cleaned = cleaned[: max_len - 3].rstrip() + "..."
+        # Strip trailing parenthetical aside first (e.g. "Step 0: Know the user (do this first)")
+        no_paren = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+        if no_paren and len(no_paren) <= max_len:
+            cleaned = no_paren
+        else:
+            candidate = no_paren or cleaned
+            if len(candidate) > max_len:
+                budget = max(8, max_len - 3)
+                chunk = candidate[:budget]
+                if " " in chunk:
+                    chunk = chunk.rsplit(" ", 1)[0]
+                chunk = chunk.rstrip(" ,;:-/(")
+                if chunk.count("(") > chunk.count(")"):
+                    chunk = chunk.rsplit("(", 1)[0].rstrip(" ,;:-/")
+                cleaned = (chunk or candidate[:budget].rstrip()) + "..."
+            else:
+                cleaned = candidate
+    return cleaned or "Step"
+
+
+def _clean_state_heading(title: str) -> str:
+    """Produce a clean, untruncated state heading (stripping overly long parentheticals only)."""
+    cleaned = re.sub(r"\s+", " ", title or "").strip()
+    if len(cleaned) > 52:
+        no_paren = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+        if no_paren:
+            return no_paren
     return cleaned or "Step"
 
 
@@ -435,7 +461,7 @@ def synthesize_fsm(
             nodes.append(
                 FSMNode(
                     id=mid,
-                    label=sanitize_mermaid_label(m_sec.title, max_len=40),
+                    label=_clean_state_heading(m_sec.title),
                     kind="action",
                     state_bullets=_compact_bullets(
                         m_sec,
@@ -554,7 +580,7 @@ def synthesize_fsm(
         nodes.append(
             FSMNode(
                 id="STANDALONE",
-                label=sanitize_mermaid_label(standalone_sec.title, max_len=36),
+                label=_clean_state_heading(standalone_sec.title),
                 kind="action",
                 state_bullets=_compact_bullets(standalone_sec, limit=4),
                 source_section=standalone_sec.title,
@@ -570,7 +596,7 @@ def synthesize_fsm(
         nodes.append(
             FSMNode(
                 id=sid,
-                label=sanitize_mermaid_label(sec.title, max_len=38),
+                label=_clean_state_heading(sec.title),
                 kind="action",
                 state_bullets=_compact_bullets(
                     sec,
