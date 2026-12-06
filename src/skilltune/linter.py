@@ -365,6 +365,32 @@ def lint_skill_text(
                     )
                 )
 
+        # Detect runtime state files misplaced under references/ when SKILL.md references them at root
+        refs_dir = root / "references"
+        if refs_dir.is_dir():
+            for ref_file in sorted(refs_dir.iterdir()):
+                if not ref_file.is_file():
+                    continue
+                if is_runtime_or_sensitive_file(Path(ref_file.name)):
+                    if re.search(rf"(?<![/\w]){re.escape(ref_file.name)}(?![\w-])", body) and not (
+                        root / ref_file.name
+                    ).exists():
+                        findings.append(
+                            Finding(
+                                code="LINT_BROKEN_LINK",
+                                severity=Severity.HIGH,
+                                message=(
+                                    f"Runtime file '{ref_file.name}' is located in "
+                                    f"'references/{ref_file.name}' instead of package root"
+                                ),
+                                file="SKILL.md",
+                                remediation=(
+                                    f"Move 'references/{ref_file.name}' to '{ref_file.name}' "
+                                    "so the skill can read and update it at its declared path."
+                                ),
+                            )
+                        )
+
     return LintReport(
         target=target_label,
         raw_tokens=raw_tokens,
