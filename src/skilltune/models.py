@@ -236,6 +236,27 @@ class ConstraintSpec:
     check_forbidden_in_code: bool = False
     existing_validators: list[str] = field(default_factory=list)
 
+    def has_active_checks(self) -> bool:
+        """Return True if at least one deterministic check will be enforced by validate.py."""
+        return bool(
+            self.forbid_h1
+            or self.exact_h2_headers
+            or self.required_sections
+            or self.forbidden_words
+            or self.forbidden_substrings
+            or self.forbid_em_dash
+            or self.draft_forbid_em_dash
+            or self.max_em_dashes is not None
+            or self.forbid_cli_flags
+            or self.required_table_columns
+            or self.require_single_json_block
+            or self.json_required_keys
+            or self.max_words is not None
+            or self.draft_max_words is not None
+            or self.draft_max_chars is not None
+            or self.draft_max_sentence_words is not None
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 

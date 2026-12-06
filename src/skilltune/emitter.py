@@ -292,39 +292,50 @@ def _output_schema_lines(ir: SkillIR) -> list[str]:
 
 
 def _verification_gate_lines(ir: SkillIR, validator_rel_path: str) -> list[str]:
-    from_dir_note = (
-        " (run from this skill's directory)"
-        if validator_rel_path.startswith("scripts/")
-        else ""
-    )
-    lines = [
-        f"1. Write your output to the target path and run the deterministic validator{from_dir_note}:",
-        "   ```bash",
-        f"   python3 -I {validator_rel_path} <output_file>",
-        "   ```",
-    ]
-    step_num = 2
-    if (
-        ir.constraints.draft_max_words
-        or ir.constraints.draft_max_chars
-        or ir.constraints.draft_forbid_em_dash
-    ):
+    has_generated = ir.constraints.has_active_checks() and bool(validator_rel_path)
+    has_existing = bool(ir.constraints.existing_validators)
+    has_rules = bool(ir.verification_rules)
+    if not (has_generated or has_existing or has_rules):
+        return []
+
+    lines: list[str] = []
+    step_num = 1
+    if has_generated:
+        from_dir_note = (
+            " (run from this skill's directory)"
+            if validator_rel_path.startswith("scripts/")
+            else ""
+        )
         lines.extend(
             [
-                f"{step_num}. When validating outreach drafts (`outreach.md`), run:",
+                f"{step_num}. Write your output to the target path and run the deterministic validator{from_dir_note}:",
                 "   ```bash",
-                f"   python3 -I {validator_rel_path} <outreach_file> --mode draft",
+                f"   python3 -I {validator_rel_path} <output_file>",
                 "   ```",
             ]
         )
         step_num += 1
+        if (
+            ir.constraints.draft_max_words
+            or ir.constraints.draft_max_chars
+            or ir.constraints.draft_forbid_em_dash
+        ):
+            lines.extend(
+                [
+                    f"{step_num}. When validating outreach drafts (`outreach.md`), run:",
+                    "   ```bash",
+                    f"   python3 -I {validator_rel_path} <outreach_file> --mode draft",
+                    "   ```",
+                ]
+            )
+            step_num += 1
 
     for existing_cmd in ir.constraints.existing_validators:
-        if validator_rel_path in existing_cmd:
+        if validator_rel_path and validator_rel_path in existing_cmd:
             continue
         lines.extend(
             [
-                f"{step_num}. Also run the bundled domain check:",
+                f"{step_num}. Run the bundled domain check:",
                 "   ```bash",
                 f"   python3 -I {existing_cmd}",
                 "   ```",
@@ -335,10 +346,11 @@ def _verification_gate_lines(ir: SkillIR, validator_rel_path: str) -> list[str]:
     for vr in ir.verification_rules:
         lines.append(f"   - Confirm: {_rewrite_local_links(vr, ir)}")
 
-    lines.append(
-        f"{step_num}. If exit code != 0, read every `[FAIL]` message and `FIX:` hint, "
-        "patch your output, and re-run (up to 3 retries). Finish ONLY when exit code == 0."
-    )
+    if has_generated or has_existing:
+        lines.append(
+            f"{step_num}. If exit code != 0, read every `[FAIL]` message and `FIX:` hint, "
+            "patch your output, and re-run (up to 3 retries). Finish ONLY when exit code == 0."
+        )
     return lines
 
 

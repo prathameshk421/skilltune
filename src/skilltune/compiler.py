@@ -318,17 +318,22 @@ def compile_skill(
         max_frontmatter_tokens=max_frontmatter_tokens,
     )
 
-    validator_rel = "scripts/validate.py"
-    if is_dir and (src_root / "scripts" / "validate.py").exists():
-        validator_rel = "scripts/skilltune_validate.py"
-    validator_cmd_path = _validator_invocation_path(dest, validator_rel)
+    emit_validator = ir.constraints.has_active_checks()
+    validator_rel = ""
+    validator_cmd_path = ""
+    validator_code = ""
+    if emit_validator:
+        validator_rel = "scripts/validate.py"
+        if is_dir and (src_root / "scripts" / "validate.py").exists():
+            validator_rel = "scripts/skilltune_validate.py"
+        validator_cmd_path = _validator_invocation_path(dest, validator_rel)
+        validator_code = generate_validator_script(ir)
 
     compiled_md = emit_skill_md(
         ir,
         validator_rel_path=validator_cmd_path,
         output_format=output_format,
     )
-    validator_code = generate_validator_script(ir)
 
     if dry_run:
         dry_lint = lint_skill_text(compiled_md, target_label=str(dest), is_dir=False)
@@ -363,7 +368,7 @@ def compile_skill(
             output_format=output_format.value,
             dry_run=True,
             skill_md_path=str(dest / "SKILL.md"),
-            validator_path=str(dest / validator_rel),
+            validator_path=str(dest / validator_rel) if emit_validator else "",
             written_files=[],
             offloaded_files=[f"references/{r.filename}" for r in ir.offloaded_references],
             copied_scripts=list(ir.scripts),
@@ -401,12 +406,15 @@ def compile_skill(
         if ref_rel_str not in written_files:
             written_files.append(ref_rel_str)
 
-    # Write generated validator script with executable permissions
-    val_dest = ensure_within_root(dest / validator_rel, dest)
-    val_dest.parent.mkdir(parents=True, exist_ok=True)
-    val_dest.write_text(validator_code, encoding="utf-8")
-    os.chmod(val_dest, 0o755)
-    written_files.append(validator_rel)
+    # Write generated validator script with executable permissions only when checks are active
+    val_dest_str = ""
+    if emit_validator:
+        val_dest = ensure_within_root(dest / validator_rel, dest)
+        val_dest.parent.mkdir(parents=True, exist_ok=True)
+        val_dest.write_text(validator_code, encoding="utf-8")
+        os.chmod(val_dest, 0o755)
+        written_files.append(validator_rel)
+        val_dest_str = str(val_dest)
 
     # Write compiled SKILL.md
     skill_dest = ensure_within_root(dest / "SKILL.md", dest)
@@ -440,7 +448,7 @@ def compile_skill(
         output_format=output_format.value,
         dry_run=False,
         skill_md_path=str(skill_dest),
-        validator_path=str(val_dest),
+        validator_path=val_dest_str,
         written_files=sorted(set(written_files)),
         offloaded_files=offloaded_files,
         copied_scripts=copied_scripts,

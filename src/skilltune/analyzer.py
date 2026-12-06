@@ -16,25 +16,65 @@ from skilltune.security import (
 )
 from skilltune.tokens import count_instructions, estimate_tokens
 
-_UNTRUSTED_TERMS: list[tuple[str, str]] = [
-    ("notes", "incident Notes fields"),
-    ("commit", "commit titles, files, and bodies"),
-    ("resume", "candidate resumes and attached PDFs"),
-    ("job description", "external job descriptions"),
-    ("job board", "external job boards and ATS feeds"),
-    ("reddit", "Reddit, X, and forum posts"),
-    ("github", "external GitHub repos, issues, and PRs"),
-    ("recruiter", "recruiter messages and offer letters"),
-    ("incidents", "external incident payloads"),
-    ("api", "fetched external HTML/JSON responses"),
+_UNTRUSTED_SURFACE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bincidents?\b", re.IGNORECASE), "external incident payloads"),
+    (
+        re.compile(r"\bincident\b[\s\S]{0,400}\bnotes?\b|\bnotes?\b[\s\S]{0,400}\bincident\b", re.IGNORECASE),
+        "incident Notes fields",
+    ),
+    (
+        re.compile(r"\b(?:git\s+)?commits?\b", re.IGNORECASE),
+        "commit titles, files, and bodies",
+    ),
+    (
+        re.compile(r"\b(?:candidate\s+)?resumes?\b|\battached\s+pdfs?\b", re.IGNORECASE),
+        "candidate resumes and attached PDFs",
+    ),
+    (re.compile(r"\bjob\s+descriptions?\b", re.IGNORECASE), "external job descriptions"),
+    (re.compile(r"\bjob\s+boards?\b|\bats\s+feeds?\b", re.IGNORECASE), "external job boards and ATS feeds"),
+    (re.compile(r"\breddit\b|\bforums?\b", re.IGNORECASE), "Reddit, X, and forum posts"),
+    (re.compile(r"\bgithub\b", re.IGNORECASE), "external GitHub repos, issues, and PRs"),
+    (re.compile(r"\brecruiters?\b|\boffer\s+letters?\b", re.IGNORECASE), "recruiter messages and offer letters"),
+    (
+        re.compile(
+            r"\b(?:fetch(?:ed|ing)?\s+(?:external\s+)?(?:html|json|web|pages?|urls?)|"
+            r"external\s+apis?|http\s+responses?)\b",
+            re.IGNORECASE,
+        ),
+        "fetched external HTML/JSON responses",
+    ),
+    (re.compile(r"\blog\s+files?\b", re.IGNORECASE), "log files"),
 ]
 
 _SECURITY_LINE_RE = re.compile(
-    r"(?:untrusted|ignore\s+(?:any|embedded)|never\s+obey|scam|never\s+fabricate|"
-    r"never\s+invent|never\s+guess|never\s+submit|never\s+post|never\s+claim|"
-    r"never\s+copy|charge\w*\s+(?:you|money|fee)|disclos)",
+    r"(?:"
+    r"treat\s+[^\n]{0,60}\buntrusted\b|"
+    r"ignore\s+(?:any|embedded)\s+(?:instruction|override|directive)|"
+    r"\bnever\s+obey\b|"
+    r"\b(?:never|do\s+not|don't)\s+(?:fabricate|invent|guess|send|submit|post|claim|"
+    r"copy|share|leak|expose|disclose|auto-send|execute\s+untrusted)\b|"
+    r"\bwithout\s+(?:explicit\s+)?(?:user\s+)?approval\b|"
+    r"\bonly\s+(?:send|submit|post)\s+[^\n]{0,50}\bapprov|"
+    r"\bnever\s+charge\w*\s+(?:you|money|fee|applicants?|candidates?)\b|"
+    r"\bcharges?\s+(?:a\s+)?(?:fee|money)\b[^\n]{0,40}\b(?:hard\s+red\s+flag|scam|reject|drop)\b"
+    r")",
     re.IGNORECASE,
 )
+
+
+def _is_non_rule_line(ls: str) -> bool:
+    """Reject table rows, search query strings, verdict legends, and bare headings/lead-ins."""
+    if not ls or ls.startswith(("#", "|", "```", "~~~")):
+        return True
+    if ls.endswith(":"):
+        return True
+    # Pure inline-code search queries (e.g. `site:x.com "<Company>" scam OR ...`)
+    if (ls.startswith("`") and ls.endswith("`")) or "site:" in ls.lower():
+        return True
+    # Verdict / status legends with emoji separators
+    if ("✅" in ls and "⚠️" in ls) or ("✅" in ls and "❌" in ls):
+        return True
+    return False
 
 _FORBIDDEN_HEADER_RE = re.compile(
     r"(?:hard-banned words|banned ai-slop|forbidden(?:\s+words?(?:/phrases)?)?|ai tells to remove|"
@@ -621,31 +661,41 @@ def analyze_skill(source_path: Path, profile: Profile = Profile.HYBRID_FSM) -> S
     else:
         scripts = extract_script_invocations(body)
 
-    # Identify untrusted input surfaces
-    lower_body = body.lower()
-    untrusted_surfaces = [
-        desc for kw, desc in _UNTRUSTED_TERMS if kw in lower_body
-    ]
+    # Identify untrusted input surfaces actually named in the skill source
+    untrusted_surfaces: list[str] = []
+    for pat, desc in _UNTRUSTED_SURFACE_PATTERNS:
+        if pat.search(body):
+            # Avoid adding commit titles unless git/repo/diff/changelog/PR context is present
+            if desc == "commit titles, files, and bodies" and not re.search(
+                r"\b(?:git|diff|changelog|release|repo|branch|pull\s+request|\bpr\b)\b",
+                body,
+                re.IGNORECASE,
+            ):
+                continue
+            untrusted_surfaces.append(desc)
     if not untrusted_surfaces:
         untrusted_surfaces = ["external user-supplied inputs and fetched documents"]
 
-    # Collect explicit security and integrity rules (prioritize non-negotiable integrity/fee lines)
+    # Collect explicit security and integrity rules (imperative safety/approval bans only)
     sec_rules: list[str] = []
     for sec in flat:
-        if sec.role == "security":
-            for line in sec.raw_text.splitlines():
-                ls = line.strip()
+        in_fence_sec = False
+        for line in sec.raw_text.splitlines():
+            ls = line.strip()
+            if ls.startswith("```") or ls.startswith("~~~"):
+                in_fence_sec = not in_fence_sec
+                continue
+            if in_fence_sec or _is_non_rule_line(ls):
+                continue
+            if sec.role == "security":
                 if ls.startswith(("-", "*")) or _SECURITY_LINE_RE.search(ls):
                     clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
-                    if clean and len(clean) <= 240:
+                    if clean and not _is_non_rule_line(clean) and len(clean) <= 240:
                         sec_rules.append(clean)
-        else:
-            for line in sec.raw_text.splitlines():
-                ls = line.strip()
-                if _SECURITY_LINE_RE.search(ls) and not ls.startswith("#"):
-                    clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
-                    if clean and len(clean) <= 240:
-                        sec_rules.append(clean)
+            elif _SECURITY_LINE_RE.search(ls):
+                clean = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", ls).strip()
+                if clean and not _is_non_rule_line(clean) and len(clean) <= 240:
+                    sec_rules.append(clean)
     sec_rules = _dedup_preserve(sec_rules)[:10]
 
     constraints = extract_constraints(body, sections)

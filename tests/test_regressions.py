@@ -788,6 +788,7 @@ description: Find repos and run repo-root and sibling checks cleanly. Use when a
 1. Run `python3 -I .claude/skills/demo-skill/scripts/find.py`.
 2. Optionally run `../other-skill/scripts/ats_scan.py`.
 3. Format links like "[296 pts](url)" or `[label](example.md)`.
+4. Never use "leverage".
 
 ## Verification Gate
 ```bash
@@ -813,4 +814,75 @@ python3 .claude/skills/demo-skill/scripts/check_resume.py <output_file>
     compiled = (out / "SKILL.md").read_text(encoding="utf-8")
     assert ".claude/skills/demo-skill-compiled/scripts/validate.py" in compiled
     assert ".claude/skills/demo-skill/scripts/check_resume.py <output_file>" in compiled
+    assert res.lint_report is not None and res.lint_report.error_count == 0
+
+
+def test_security_boundary_filters_noise_and_skips_empty_validator(tmp_path: Path) -> None:
+    """Regression test for issue #6: tailored untrusted inputs, clean security rules, no empty validators."""
+    # 1. Job-search skill with search query, table row, legend, and "notes"/"committed"
+    job_src = tmp_path / "job-skill"
+    job_src.mkdir()
+    (job_src / "SKILL.md").write_text(
+        """---
+name: job-skill
+description: Search job boards and vet companies. Use when the user asks for engineering roles.
+---
+
+# Job Skill
+
+## Vetting
+- Search job boards and Reddit for open roles. We are committed to honest connection notes.
+- `site:x.com "<Company>" scam OR internship OR stipend`
+- ✅ Verified · ⚠️ Caution · ❌ Scam
+| Company scam checks | developersIndia, Blind |
+|---|---|
+| Domain check | WHOIS |
+- **Company:** run the full scam check from the table:
+- Never send outreach without explicit user approval.
+- Never guess recruiter emails.
+""",
+        encoding="utf-8",
+    )
+    job_out = tmp_path / "job-out"
+    compile_skill(job_src, job_out, profile=Profile.SMALL_MODEL, output_format=OutputFormat.MARKDOWN)
+    job_md = (job_out / "SKILL.md").read_text(encoding="utf-8")
+
+    # Security boundary section only
+    boundary = job_md.split("## Security Boundary", 1)[1].split("## Workflow", 1)[0]
+    assert "incident Notes fields" not in boundary
+    assert "commit titles" not in boundary
+    assert "job boards" in boundary.lower()
+    assert "reddit" in boundary.lower()
+    assert "site:x.com" not in boundary
+    assert "✅ Verified" not in boundary
+    assert "| Company scam checks |" not in boundary
+    assert "Never send outreach without explicit user approval." in boundary
+    assert "Never guess recruiter emails." in boundary
+
+    # 2. Plain 2-bullet skill with zero checkable constraints skips validate.py & Verification Gate
+    plain_src = tmp_path / "plain"
+    plain_src.mkdir()
+    (plain_src / "SKILL.md").write_text(
+        """---
+name: plain
+description: Summarize a log file. Use when the user asks for a log summary.
+---
+
+# Plain
+
+## Steps
+- Read the log file.
+- Write a short summary.
+""",
+        encoding="utf-8",
+    )
+    plain_out = tmp_path / "out-plain"
+    res = compile_skill(plain_src, plain_out, profile=Profile.SMALL_MODEL, output_format=OutputFormat.MARKDOWN)
+    plain_md = (plain_out / "SKILL.md").read_text(encoding="utf-8")
+
+    assert res.validator_path == ""
+    assert not (plain_out / "scripts" / "validate.py").exists()
+    assert "## Verification Gate" not in plain_md
+    assert "Finish ONLY when exit code == 0" not in plain_md
+    assert "local state/profile if applicable" not in plain_md
     assert res.lint_report is not None and res.lint_report.error_count == 0
