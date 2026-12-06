@@ -197,12 +197,13 @@ def _extract_raw_bullets(
         # Fenced code block
         if ls.startswith("```") or ls.startswith("~~~"):
             fence_char = ls[0]
+            fence_len = len(ls) - len(ls.lstrip(fence_char))
             fence_header = ls
             code_lines: list[str] = []
             j = i + 1
             while j < n:
                 cls = lines[j].strip()
-                if cls.startswith(fence_char * 3) and not cls.rstrip(fence_char):
+                if len(cls) >= fence_len and not cls.rstrip(fence_char):
                     break
                 code_lines.append(lines[j])
                 m_sc = _SCRIPT_PATH_RE.search(cls)
@@ -210,7 +211,7 @@ def _extract_raw_bullets(
                     fenced_script_cmds.append((m_sc.group(1), cls[:120]))
                 j += 1
             if preserve_blocks and not skip_fences and code_lines and len(bullets) < limit:
-                fenced_block = "\n".join([fence_header, *code_lines, fence_char * 3])
+                fenced_block = "\n".join([fence_header, *code_lines, fence_char * fence_len])
                 bullets.append(fenced_block)
             i = j + 1
             continue
@@ -494,12 +495,18 @@ def synthesize_fsm(
     # Archetype 2: Multi-Mode Router (e.g. Mode A / Mode B / Mode C)
     mode_children: list[Section] = []
     for sec in effective_sections:
-        if _is_mode_section(sec) and sec.children:
-            mode_children.extend(
-                c for c in sec.children if _is_mode_section(c) or sec.title.lower() in ("workflows", "modes")
-            )
-        elif _is_mode_section(sec) and not sec.children:
-            mode_children.append(sec)
+        if _is_mode_section(sec):
+            if sec.children and (
+                sec.title.lower() in ("workflows", "modes")
+                or any(_is_mode_section(c) for c in sec.children)
+            ):
+                mode_children.extend(
+                    c
+                    for c in sec.children
+                    if _is_mode_section(c) or sec.title.lower() in ("workflows", "modes")
+                )
+            else:
+                mode_children.append(sec)
 
     if len(mode_children) >= 2:
         nodes.append(
@@ -661,6 +668,7 @@ def synthesize_fsm(
 
     prev_id = "START"
     if standalone_sec is not None:
+        standalone_off = standalone_sec.title in offloaded
         nodes.append(
             FSMNode(
                 id="ROUTE",
@@ -674,7 +682,12 @@ def synthesize_fsm(
                 id="STANDALONE",
                 label=_clean_state_heading(standalone_sec.title),
                 kind="action",
-                state_bullets=_compact_bullets(standalone_sec, limit=4),
+                state_bullets=_compact_bullets(
+                    standalone_sec,
+                    limit=4 if standalone_off else 14,
+                    is_offloaded=standalone_off,
+                    offloaded_sections=offloaded,
+                ),
                 source_section=standalone_sec.title,
             )
         )
