@@ -706,3 +706,58 @@ description: Draft concise outreach notes. Use when the user asks to write outre
     assert '"a fixed script"' not in val_src
     assert '"leverage"' in val_src
     assert "leverage" in res.banned_words
+
+
+def test_copy_runtime_preserves_relative_paths_and_lint_catches_misplaced_runtime(tmp_path: Path) -> None:
+    """Regression test for issue #4: --copy-runtime keeps profile.md, history.md, state/ at original paths."""
+    src = tmp_path / "rt-skill"
+    (src / "state").mkdir(parents=True)
+    (src / "profile.md").write_text("# Profile\nRole: ML\n", encoding="utf-8")
+    (src / "history.md").write_text("# History\n- run 1\n", encoding="utf-8")
+    (src / "state" / "log.json").write_text("{}\n", encoding="utf-8")
+    (src / "sources.md").write_text("# Sources\nGitHub\n", encoding="utf-8")
+    (src / "SKILL.md").write_text(
+        """---
+name: rt-skill
+description: Track runs using local state files. Use when the user asks to run the tracker.
+---
+
+# Tracker
+
+## Steps
+1. Read `profile.md` first and check `sources.md`.
+2. Append each run to `history.md` and `state/log.json`.
+""",
+        encoding="utf-8",
+    )
+
+    dest = tmp_path / "out-rt"
+    res = compile_skill(
+        src,
+        dest,
+        profile=Profile.SMALL_MODEL,
+        output_format=OutputFormat.MARKDOWN,
+        copy_runtime=True,
+        force=True,
+    )
+    # Runtime files stay at their exact relative paths
+    assert (dest / "profile.md").is_file()
+    assert (dest / "history.md").is_file()
+    assert (dest / "state" / "log.json").is_file()
+    assert not (dest / "references" / "profile.md").exists()
+    assert not (dest / "references" / "history.md").exists()
+    # Non-runtime companion doc moves to references/ and SKILL.md is rewritten
+    assert (dest / "references" / "sources.md").is_file()
+    compiled = (dest / "SKILL.md").read_text(encoding="utf-8")
+    assert "references/sources.md" in compiled
+    assert "`profile.md`" in compiled
+    assert "`history.md`" in compiled
+    assert res.lint_report is not None and res.lint_report.error_count == 0
+
+    # Misplacing history.md under references/ triggers LINT_BROKEN_LINK
+    bad = tmp_path / "bad-rt"
+    (bad / "references").mkdir(parents=True)
+    (bad / "SKILL.md").write_text(compiled, encoding="utf-8")
+    (bad / "references" / "history.md").write_text("# History\n", encoding="utf-8")
+    bad_lint = lint_skill(bad)
+    assert any(f.code == "LINT_BROKEN_LINK" and "history.md" in f.message for f in bad_lint.findings)

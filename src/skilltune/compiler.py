@@ -242,7 +242,8 @@ def _safe_copy_package_assets(
         if rel.name == "SKILL.md" and len(rel.parts) == 1:
             continue
 
-        if is_runtime_or_sensitive_file(rel):
+        is_runtime = is_runtime_or_sensitive_file(rel)
+        if is_runtime:
             if not copy_runtime:
                 if item.is_file() or item.is_symlink():
                     skipped_runtime.append(rel.as_posix())
@@ -253,8 +254,11 @@ def _safe_copy_package_assets(
         if not item.is_file():
             continue
 
+        # Preserve runtime state files (e.g. profile.md, history.md, state/*) at their exact relative path
+        if is_runtime:
+            target_rel = rel
         # Map root companion .md docs (e.g. sources.md) into references/
-        if rel.parts[0] == "scripts":
+        elif rel.parts[0] == "scripts":
             target_rel = rel
             copied_scripts.append(target_rel.as_posix())
         elif rel.parts[0] in _COMPANION_ASSET_DIRS:
